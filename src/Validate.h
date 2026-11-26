@@ -385,8 +385,8 @@
   #error "ST4_HOME_BUTTON must be ON or OFF"
 #endif
 
-#if HOME_FAST_RATE < 1 || HOME_FAST_RATE > 9 || HOME_OFFSET_RATE < 1 || HOME_OFFSET_RATE > 9
-  #error "HOME_FAST_RATE and HOME_OFFSET_RATE must be 1 through 9"
+#if HOME_FAST_RATE < 1 || HOME_FAST_RATE > 9
+  #error "HOME_FAST_RATE must be 1 through 9"
 #endif
 #if HOME_SLOW_RATE != OFF && (HOME_SLOW_RATE < 1 || HOME_SLOW_RATE > HOME_FAST_RATE)
   #error "HOME_SLOW_RATE must be OFF or 1 through HOME_FAST_RATE"

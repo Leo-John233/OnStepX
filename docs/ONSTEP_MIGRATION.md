@@ -34,7 +34,7 @@ SPI 接线按驱动类型选择 UART 分支保留原 MaxESP4 接线
 | 来源功能 | OnStepX 处理方式 |
 | --- | --- |
 | 三阶段回零和双轴偏置 | 保留轴层传感器精找 使用步数目标完成偏置 补齐完成与中断状态 |
-| 快慢速和偏置速度 | 在现有轴层回零机制上提供独立配置 |
+| 回零速度 | 快找和精找各自设档，偏置移动使用当前 GoTo 速度 |
 | 位置可信与开机回零 | 扩展 StartupAuthority 避免引入重复坐标状态 |
 | 开机电机保持 | 与回零确认解耦 不开启跟踪 |
 | 限位反向脱困和回零恢复 | 适配两轴独立输入 不沿用旧板共用输入的猜轴逻辑 |
@@ -286,7 +286,7 @@ Config.h 相比迁移前额外增加 12 项 其中 9 项为用户确认保留的
 
 | 分类 | 配置 | 处理 |
 | --- | --- | --- |
-| 回零速度和偏置 | HOME_FAST_RATE HOME_SLOW_RATE HOME_OFFSET_RATE HOME_OFFSET_AXIS1 HOME_OFFSET_AXIS2 | 保留原名 原值和完整注释 |
+| 回零速度和偏置 | HOME_FAST_RATE HOME_SLOW_RATE HOME_OFFSET_AXIS1 HOME_OFFSET_AXIS2 | 快找和精找各自设档，两轴偏置按度配置，移动速度跟随 GoTo |
 | 回零策略和电机保持 | HOME_REQUIRED_ON_BOOT HOME_REQUIRED_AFTER_LIMIT MOTOR_HOLD_ON_BOOT | 保留独立分组 |
 | ST4 长按回零 | ST4_HOME_BUTTON | 保留 |
 | 原生限位内部选项 | AXIS1_SENSE_LIMIT_INIT AXIS2_SENSE_LIMIT_INIT | 删除 Config.h 中的额外覆盖 |

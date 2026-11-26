@@ -662,9 +662,6 @@
 #ifndef HOME_SLOW_RATE
 #define HOME_SLOW_RATE                      OFF            // OFF 沿用逐级降速
 #endif
-#ifndef HOME_OFFSET_RATE
-#define HOME_OFFSET_RATE                    9              // 回零偏置档位
-#endif
 
 #ifndef HOME_REQUIRED_ON_BOOT
 #define HOME_REQUIRED_ON_BOOT               OFF            // 开机要求确认原点

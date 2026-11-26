@@ -167,11 +167,10 @@
 #define HOME_FAST_RATE                9            // 1..9；8=半最大速度，9=最大速度
 #define HOME_SLOW_RATE                7            // 1..9；推荐7=48倍恒星速度
 // 偏置零位配置
-#define HOME_OFFSET_AXIS1             -1.5         // n.n (度), 赤经/方位轴的偏置角度（支持正负号改变方向，0为不偏置）
-#define HOME_OFFSET_AXIS2             1            // n.n (度), 赤纬/俯仰轴的偏置角度（支持正负号改变方向，0为不偏置）
-#define HOME_OFFSET_RATE              8            // 7, n. 偏置阶段使用的速度档位
-                                                   // 可选值通常为 1..9 档
-                                                   // 提示：7 = 48x 恒星速（推荐，精找速度），8 = 半最大速，9 = 全速（Goto速度）
+// 首次初始化时使用以下角度，已有设置时使用控制器保存的值
+// 偏置移动使用当前 GoTo 速度
+#define HOME_OFFSET_AXIS1             -1.5         // 赤经或方位轴偏置，单位为度，正负决定方向，0 表示无偏置
+#define HOME_OFFSET_AXIS2             1            // 赤纬或俯仰轴偏置，单位为度，正负决定方向，0 表示无偏置
 
 // --- 时间和位置 ---
 // 文档 https://onstep.groups.io/g/main/wiki/Configuration_Mount#TLS
