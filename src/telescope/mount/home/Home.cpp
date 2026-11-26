@@ -209,7 +209,7 @@ void Home::poll() {
   else mount.syncFromOnStepToEncoders = true;
 }
 
-// after finding home switches displace the mount axes as specified
+// 找到原点开关后按两轴偏置回到零位
 void Home::guideDone(bool success) {
   if (!success) {
     requestAborted();
@@ -236,8 +236,9 @@ void Home::guideDone(bool success) {
         axis2.setTargetCoordinate(a2);
         offsetActive = true;
         offsetDeadline = millis() + 600000UL;
-        e = axis1.autoGoto(guide.homeRate(HOME_OFFSET_RATE));
-        if (e == CE_NONE) e = axis2.autoGoto(guide.homeRate(HOME_OFFSET_RATE, 2));
+        const float rate = goTo.getRadsPerSecond();
+        e = axis1.autoGoto(rate);
+        if (e == CE_NONE) e = axis2.autoGoto(rate);
         if (e != CE_NONE) abort();
         return;
       #endif

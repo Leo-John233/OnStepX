@@ -313,7 +313,6 @@ def home_offsets(cxx):
 #define OFF 0
 #define AXIS1_SECTOR_GEAR OFF
 #define AXIS2_TANGENT_ARM OFF
-#define HOME_OFFSET_RATE 8
 #define DF(x)
 #define D(x)
 #define DLF(x)
@@ -327,12 +326,13 @@ float arcsecToRad(float v){return v/1000;}
 struct { bool trust=false; bool trusted(){return trust;} } startupAuthority;
 struct { bool syncFromOnStepToEncoders=false; } mount;
 struct { struct { struct { float sign=1; } latitude; } locationEx; } site;
-struct { float homeRate(int, int=1){return 1;} } guide;
+struct { float rate=0.02F; float getRadsPerSecond(){return rate;} } goTo;
 struct Axis {
  double position=0,target=0; int moves=0,error=0;
+ float slewRate=0;
  double getInstrumentCoordinate(){return position;}
  void setTargetCoordinate(double v){target=v;}
- int autoGoto(float){++moves;return error;}
+ int autoGoto(float rate){slewRate=rate;++moves;return error;}
 } axis1,axis2;
 struct Home {
  int state=HS_HOMING,resets=0,resetError=0,aborts=0;
@@ -354,6 +354,10 @@ int main(){
 #if MOUNT_HOME_AT_OFFSETS == OFF
  assert(h.state==HS_HOMING && h.offsetActive && !startupAuthority.trust);
  assert(axis1.target==11.5 && axis2.target==19 && axis1.moves==1 && axis2.moves==1);
+ assert(axis1.slewRate==goTo.rate && axis2.slewRate==goTo.rate);
+ goTo.rate=0.01F;
+ h=Home();h.settings.axis2.senseOffset=1000;h.guideDone(true);
+ assert(axis1.slewRate==goTo.rate && axis2.slewRate==goTo.rate);
  h=Home();h.settings.axis1.senseOffset=1;axis2.error=1;h.guideDone(true);assert(h.aborts==1 && !startupAuthority.trust);
 #else
  assert(h.state==HS_NONE && !h.offsetActive && startupAuthority.trust && axis1.moves==0);
