@@ -33,6 +33,10 @@ build/
 Thumbs.db
 desktop.ini
 
+# 当前工作副本的 Codex 入口与开发交接
+/AGENTS.md
+/docs/local-dev/
+
 # 日志和临时文件
 *.log
 *.tmp
