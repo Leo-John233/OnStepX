@@ -49,6 +49,7 @@ public:
       no_echo = true;
     #endif
     blocking_ = false;
+    initializing_ = true;
     tx_only_ = (rx == -1);
     if (tx == -1) tx_only_ = false;
     serial_baud_rate_ = serial_baud_rate;
@@ -56,15 +57,15 @@ public:
     tx_ = tx;
 
     #if defined(TMC2209_HARDWARE_SERIAL) && defined(ESP32)
-      static bool hardwareSerialInitialized = false;
-      if (!hardwareSerialInitialized) {
+      SerialBus &bus = serialBus();
+      if (!bus.initialized || bus.port != serial_ptr_) {
         #if TMC2209_DEBUG == 1
           Serial.println("Initializing hardware serial port");
         #endif
         if (rx_ >= 0 && tx_ >= 0) serial_ptr_->begin(serial_baud_rate_, SERIAL_8N1, rx_, tx_, invert_);
         else if (rx_ < 0 && tx_ >= 0) serial_ptr_->begin(serial_baud_rate_, SERIAL_8N1, -1, tx_, invert_);
         else serial_ptr_->begin(serial_baud_rate_);
-        hardwareSerialInitialized = true;
+        if (bus.port == serial_ptr_) bus.initialized = true;
       } else {
         #if TMC2209_DEBUG == 1
           Serial.println("Hardware serial port already initialized");
@@ -92,6 +93,7 @@ public:
     disableAutomaticGradientAdaptation();
     // 冷启动确认允许重读一次 持续失败才阻止后续配置写入
     if (!isSetupAndCommunicating() && !isSetupAndCommunicating()) blocking_ = true;
+    initializing_ = false;
   }
 
   // identify which microcontroller serial port is connected to the TMC2209
@@ -549,8 +551,60 @@ public:
 
 private:
   bool blocking_;
-  unsigned long lastCommandMillis = 0;
-  unsigned long nextCommandReadyMicros = 0;
+  bool initializing_ = false;
+
+  struct SerialBus {
+    HSSerial *port = nullptr;
+    uint32_t lastUs = 0;
+    uint32_t gapUs = 0;
+    bool initialized = false;
+    bool gapPending = false;
+  };
+
+  #if defined(TMC2209_SOFTWARE_SERIAL)
+    SerialBus localBus_;
+  #endif
+
+  SerialBus &serialBus() {
+    #if defined(TMC2209_HARDWARE_SERIAL)
+      static SerialBus ports[8];
+      static SerialBus overflow;
+      SerialBus *empty = nullptr;
+      for (uint8_t i = 0; i < 8; ++i) {
+        if (ports[i].port == serial_ptr_) return ports[i];
+        if (!ports[i].port && !empty) empty = &ports[i];
+      }
+      if (empty) { empty->port = serial_ptr_; return *empty; }
+      return overflow;
+    #else
+      return localBus_;
+    #endif
+  }
+
+  void waitForSerialGap() {
+    SerialBus &bus = serialBus();
+    if (bus.gapPending) {
+      while ((uint32_t)((uint32_t)micros() - bus.lastUs) < bus.gapUs) {}
+    }
+  }
+
+  void setSerialGap(uint32_t bits) {
+    SerialBus &bus = serialBus();
+    bus.lastUs = micros();
+    bus.gapUs = (uint32_t)(((uint64_t)bits * 1000000ULL + serial_baud_rate_ - 1) / serial_baud_rate_);
+    bus.gapPending = true;
+  }
+
+  uint32_t serialWaitBudget(uint32_t limitUs) const {
+    const uint64_t wait = 5000ULL + (160000000ULL + serial_baud_rate_ - 1) / serial_baud_rate_;
+    return wait > limitUs ? limitUs : (uint32_t)wait;
+  }
+
+  bool clearSerialInput() {
+    uint8_t count = 0;
+    while (serial_ptr_->available() > 0 && count < 64) { serial_ptr_->read(); ++count; }
+    return serial_ptr_->available() <= 0;
+  }
 
   uint32_t serial_baud_rate_;
   int rx_;
@@ -931,25 +985,21 @@ private:
   }
 
   template<typename Datagram>
-  void sendDatagram(Datagram & datagram, uint8_t datagram_size) {
+  bool sendDatagram(Datagram & datagram, uint8_t datagram_size) {
     yield();
+    if (!serial_ptr_ || !serial_baud_rate_) return false;
+    waitForSerialGap();
+    if (!clearSerialInput()) return false;
 
     uint8_t byte;
-
-    // clear the serial receive buffer if necessary
-    while (serial_ptr_->available() > 0) serial_ptr_->read();
-
-    // and wait if necessary
-    if ((long)(millis() - lastCommandMillis) < 2) {
-      while ((long)(micros() - nextCommandReadyMicros) < 0) ;
-    }
+    bool sent = true;
 
     #if TMC2209_DEBUG == 1
       Serial.print("Sending: ");
     #endif
     for (uint8_t i = 0; i < datagram_size; ++i) {
       byte = (datagram.bytes >> (i * BITS_PER_BYTE)) & BYTE_MAX_VALUE;
-      serial_ptr_->write(byte);
+      if (serial_ptr_->write(byte) != 1) { sent = false; break; }
       #if TMC2209_DEBUG == 1
         Serial.print(byte, HEX); Serial.print(", ");
       #endif
@@ -958,18 +1008,29 @@ private:
       Serial.println("");
     #endif
 
+    if (!sent) {
+      #if defined(TMC2209_HARDWARE_SERIAL)
+        serial_ptr_->flush();
+      #endif
+      return false;
+    }
+
     if (!no_echo && !tx_only_) {
       // wait for bytes sent out on TX line to be echoed on RX line
       int echo_count = 0;
       uint32_t echo_delay = micros();
+      const uint32_t echo_timeout = serialWaitBudget(ECHO_DELAY_MAX_MICROSECONDS);
+      bool echo_valid = true;
 
       #if TMC2209_DEBUG == 1
         Serial.print("Clear echo bytes: ");
       #endif
 
-      while ((long)(micros() - echo_delay) < (long)ECHO_DELAY_MAX_MICROSECONDS) {
+      while ((uint32_t)((uint32_t)micros() - echo_delay) < echo_timeout) {
         if (serial_ptr_->available()) {
           byte = serial_ptr_->read();
+          const uint8_t expected = (datagram.bytes >> (echo_count * BITS_PER_BYTE)) & BYTE_MAX_VALUE;
+          if (byte != expected) echo_valid = false;
           #if TMC2209_DEBUG == 1
             Serial.print(byte, HEX); Serial.print(", ");
           #endif
@@ -987,22 +1048,28 @@ private:
           Serial.println("Write without echo detected, switching to no echo mode");
         #endif
         no_echo = true;
-        return;
+        #if defined(TMC2209_HARDWARE_SERIAL)
+          serial_ptr_->flush();
+        #endif
+        return true;
       } else
 
       // wrong length return is an error
-      if (echo_count < datagram_size) {
+      if (echo_count < datagram_size || !echo_valid) {
         #if TMC2209_DEBUG >= 1
           Serial.print("Error, didn't get echo: "); Serial.print(echo_count); Serial.print(" < "); Serial.println(datagram_size);
         #endif
-        blocking_ = true;
-        return;
+        #if defined(TMC2209_HARDWARE_SERIAL)
+          serial_ptr_->flush();
+        #endif
+        return false;
       }
 
     } 
     #if defined(TMC2209_HARDWARE_SERIAL)
       else serial_ptr_->flush();
     #endif
+    return true;
   }
 
   void write(uint8_t register_address, uint32_t data) {
@@ -1018,10 +1085,13 @@ private:
     write_datagram.data = reverseData(data);
     write_datagram.crc = calculateCrc(write_datagram, WRITE_READ_REPLY_DATAGRAM_SIZE);
 
-    sendDatagram(write_datagram, WRITE_READ_REPLY_DATAGRAM_SIZE);
-
-    lastCommandMillis = millis();
-    nextCommandReadyMicros = micros() + ((1000 * 1000 * 16) / serial_baud_rate_);
+    bool sent = sendDatagram(write_datagram, WRITE_READ_REPLY_DATAGRAM_SIZE);
+    if (serial_ptr_ && serial_baud_rate_) setSerialGap(16);
+    if (!sent && initializing_) {
+      sent = sendDatagram(write_datagram, WRITE_READ_REPLY_DATAGRAM_SIZE);
+      if (serial_ptr_ && serial_baud_rate_) setSerialGap(16);
+      if (!sent) blocking_ = true;
+    }
   }
 
   bool readRegister(uint8_t register_address, uint32_t &value) {
@@ -1031,17 +1101,8 @@ private:
     yield();
     listen();
 
-    // 清除上次事务残留 并限制异常输入的处理时间
-    uint8_t discarded = 0;
-    while (serial_ptr_->available() > 0 && discarded < 64) {
-      serial_ptr_->read();
-      ++discarded;
-    }
-    if (serial_ptr_->available() > 0) return false;
-
-    if ((uint32_t)((uint32_t)millis() - (uint32_t)lastCommandMillis) < 2U) {
-      while ((int32_t)((uint32_t)micros() - (uint32_t)nextCommandReadyMicros) < 0) {}
-    }
+    waitForSerialGap();
+    if (!clearSerialInput()) return false;
 
     ReadRequestDatagram request;
     request.bytes = 0;
@@ -1051,62 +1112,44 @@ private:
     request.rw = RW_READ;
     request.crc = calculateCrc(request, READ_REQUEST_DATAGRAM_SIZE);
 
-    uint8_t requestBytes[READ_REQUEST_DATAGRAM_SIZE];
     bool sent = true;
     for (uint8_t i = 0; i < READ_REQUEST_DATAGRAM_SIZE; ++i) {
-      requestBytes[i] = (request.bytes >> (i * BITS_PER_BYTE)) & BYTE_MAX_VALUE;
-      if (serial_ptr_->write(requestBytes[i]) != 1) { sent = false; break; }
+      const uint8_t byte = (request.bytes >> (i * BITS_PER_BYTE)) & BYTE_MAX_VALUE;
+      if (serial_ptr_->write(byte) != 1) { sent = false; break; }
     }
     #if defined(TMC2209_HARDWARE_SERIAL)
       serial_ptr_->flush();
     #endif
 
     // 帧时间按波特率计算 并预留调度及驱动响应余量
-    uint32_t timeoutUs = (uint32_t)(5000ULL + (160000000ULL + serial_baud_rate_ - 1) / serial_baud_rate_);
-    if (timeoutUs > REPLY_DELAY_MAX_MICROSECONDS) timeoutUs = REPLY_DELAY_MAX_MICROSECONDS;
+    const uint32_t timeoutUs = serialWaitBudget(REPLY_DELAY_MAX_MICROSECONDS);
     const uint32_t started = micros();
-    uint8_t received[READ_REQUEST_DATAGRAM_SIZE + WRITE_READ_REPLY_DATAGRAM_SIZE] = {};
-    uint8_t count = 0, expected = 0;
-    bool echo = false, malformed = false;
+    WriteReadReplyDatagram reply;
+    reply.bytes = 0;
+    uint8_t consumed = 0;
+    bool valid = false;
+    const uint32_t header = (uint32_t)SYNC | ((uint32_t)READ_REPLY_SERIAL_ADDRESS << 8) |
+                            ((uint32_t)register_address << 16);
 
-    while (sent && (uint32_t)((uint32_t)micros() - started) < timeoutUs) {
+    // 滑窗只接受完整帧 噪声和请求回显均可跳过
+    while (sent && consumed < 128 && (uint32_t)((uint32_t)micros() - started) < timeoutUs) {
       if (serial_ptr_->available() <= 0) continue;
       const int next = serial_ptr_->read();
       if (next < 0) continue;
-      received[count++] = (uint8_t)next;
+      ++consumed;
+      reply.bytes = (reply.bytes >> BITS_PER_BYTE) | ((uint64_t)(uint8_t)next << 56);
 
-      if (count == 1 && received[0] != SYNC) { malformed = true; break; }
-      if (count == 2) {
-        if (received[1] == READ_REPLY_SERIAL_ADDRESS) {
-          expected = WRITE_READ_REPLY_DATAGRAM_SIZE;
-        } else if (received[1] == serial_address_) {
-          echo = true;
-          expected = READ_REQUEST_DATAGRAM_SIZE + WRITE_READ_REPLY_DATAGRAM_SIZE;
-        } else { malformed = true; break; }
+      if (consumed >= WRITE_READ_REPLY_DATAGRAM_SIZE && (reply.bytes & 0xFFFFFFULL) == header) {
+        if (reply.crc == calculateCrc(reply, WRITE_READ_REPLY_DATAGRAM_SIZE)) {
+          value = reverseData(reply.data);
+          valid = true;
+          break;
+        }
       }
-      if (echo && count <= READ_REQUEST_DATAGRAM_SIZE && received[count - 1] != requestBytes[count - 1]) {
-        malformed = true;
-        break;
-      }
-      if (expected && count == expected) break;
     }
 
-    lastCommandMillis = millis();
-    nextCommandReadyMicros = micros() + ((1000UL * 1000UL * 32UL) / serial_baud_rate_);
-    if (!sent || malformed || expected == 0 || count != expected || serial_ptr_->available() > 0) return false;
-
-    const uint8_t offset = echo ? READ_REQUEST_DATAGRAM_SIZE : 0;
-    if (received[offset] != SYNC || received[offset + 1] != READ_REPLY_SERIAL_ADDRESS ||
-        received[offset + 2] != register_address) return false;
-
-    WriteReadReplyDatagram reply;
-    reply.bytes = 0;
-    for (uint8_t i = 0; i < WRITE_READ_REPLY_DATAGRAM_SIZE; ++i) {
-      reply.bytes |= (uint64_t)received[offset + i] << (i * BITS_PER_BYTE);
-    }
-    if (reply.crc != calculateCrc(reply, WRITE_READ_REPLY_DATAGRAM_SIZE)) return false;
-    value = reverseData(reply.data);
-    return true;
+    setSerialGap(32);
+    return valid;
   }
 
   uint32_t read(uint8_t register_address) {

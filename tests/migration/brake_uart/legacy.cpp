@@ -4,19 +4,22 @@
 #include <cstdio>
 
 // 测试只注入传输状态 实际状态读取使用仓库库代码
+#define ESP32
 #define private public
 #include "../../../libraries/TMC2209/src/TMC2209.h"
 #undef private
 
-static uint32_t timeUs = 100000;
-unsigned long millis() { return timeUs / 1000; }
-unsigned long micros() { timeUs += 100; return timeUs; }
+static uint64_t timeUs = 100000;
+unsigned long millis() { return static_cast<uint32_t>(timeUs / 1000); }
+unsigned long micros() { return static_cast<uint32_t>(++timeUs); }
 void yield() {}
 long map(long x, long a, long b, long c, long d) { return (x-a)*(d-c)/(b-a)+c; }
 static std::vector<uint8_t> frame(uint32_t raw, uint8_t reg = 0x6F);
 
 int HardwareSerial::read() {
-  if (input.empty()) return -1;
+  ++reads;
+  lastReadAt = timeUs;
+  if (input.empty()) return continuousNoise ? 0xA5 : -1;
   int result = input.front();
   input.pop_front();
   return result;
@@ -24,12 +27,19 @@ int HardwareSerial::read() {
 
 size_t HardwareSerial::write(uint8_t value) {
   if (failWriteAt == static_cast<int>(request.size())) return 0;
+  if (request.empty()) sendStarts.push_back(timeUs);
   request.push_back(value);
   const size_t needed = request.size() >= 3 && (request[2] & 0x80) ? 8 : 4;
   if (request.size() == needed) {
     ++writes;
+    sendEnds.push_back(timeUs);
+    sendAddresses.push_back(request[1]);
+    sendRegisters.push_back(request[2]);
+    if (needed == 8) ++writeFrames;
     if (echo) {
-      const size_t count = echoPrefixLength < 0 ? request.size() : static_cast<size_t>(echoPrefixLength);
+      const bool shortWrite = needed == 8 && (writeFrames == shortWriteFrame ||
+                              (shortWriteFrom >= 0 && writeFrames >= shortWriteFrom));
+      const size_t count = shortWrite ? 3 : echoPrefixLength < 0 ? request.size() : static_cast<size_t>(echoPrefixLength);
       for (size_t i = 0; i < count && i < request.size(); ++i)
         input.push_back(request[i] ^ (static_cast<int>(i) == echoCorruptIndex ? 1 : 0));
     }
@@ -112,8 +122,138 @@ static void validSamples(bool echo) {
 }
 
 #ifndef BRAKE_UART_BACKEND_TEST
+static void sharedPorts() {
+  HardwareSerial shared, other;
+  shared.autoReply = other.autoReply = true;
+  TMC2209Stepper first, second, separate;
+  first.setup(shared, 9600, 0, 39, 17);
+  second.setup(shared, 9600, 1, 39, 17);
+  separate.setup(other, 9600, 0, 33, 32);
+  assert(shared.begins == 1 && other.begins == 1);
+  assert(!first.debugBlocking() && !second.debugBlocking() && !separate.debugBlocking());
+
+  TMC2209Stepper::Status status = {};
+  timeUs += 50000;
+  assert(first.getStatus(status));
+  assert(shared.sendAddresses.back() == 0);
+  const uint64_t readEnd = shared.lastReadAt;
+  assert(second.getStatus(status));
+  assert(shared.sendAddresses.back() == 1);
+  assert(shared.sendStarts.back() - readEnd >= 3300);
+  const uint64_t secondReadEnd = shared.lastReadAt;
+  first.write(TMC2209Stepper::ADDRESS_GCONF, 0x40);
+  assert(shared.sendStarts.back() - secondReadEnd >= 3300);
+  const uint64_t writeEnd = shared.sendEnds.back();
+  assert(second.getStatus(status));
+  assert(shared.sendStarts.back() - writeEnd >= 1600);
+
+  timeUs += 50000;
+  assert(first.getStatus(status));
+  const uint64_t independentEnd = shared.lastReadAt;
+  assert(separate.getStatus(status));
+  assert(other.sendStarts.back() - independentEnd < 1600);
+
+  // 两轴共享间隔在微秒与毫秒计数回卷时仍然生效
+  for (uint64_t wrap : {1ULL << 32, (1ULL << 32) * 1000ULL}) {
+    timeUs = wrap - 2000;
+    assert(first.getStatus(status));
+    const uint64_t previousEnd = shared.lastReadAt;
+    assert(second.getStatus(status));
+    assert(shared.sendStarts.back() - previousEnd >= 3300);
+  }
+}
+
+static void echoRecovery() {
+  TMC2209Stepper driver;
+  HardwareSerial serial;
+  configure(driver, serial, false);
+  driver.serial_baud_rate_ = 460800;
+  for (int length : {0, 1, 3, 7}) {
+    driver.no_echo = false;
+    serial.echo = true;
+    serial.echoPrefixLength = length;
+    serial.response.clear();
+    const uint64_t start = timeUs;
+    const unsigned before = serial.writes;
+    driver.write(TMC2209Stepper::ADDRESS_GCONF, 0x40);
+    assert(timeUs - start < 7000 && serial.writes == before + 1);
+    assert(!driver.blocking_ && !driver.tx_only_);
+    serial.echo = false;
+    serial.echoPrefixLength = -1;
+    serial.response = frame(0x80000001UL);
+    TMC2209Stepper::Status status = {};
+    assert(driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
+    serial.response.clear();
+    const unsigned beforeRetry = serial.writes;
+    driver.write(TMC2209Stepper::ADDRESS_GCONF, 0x40);
+    assert(serial.writes == beforeRetry + 1 && !driver.blocking_);
+  }
+}
+
+static void continuousNoise() {
+  TMC2209Stepper driver;
+  HardwareSerial serial;
+  configure(driver, serial, false);
+  driver.serial_baud_rate_ = 460800;
+  serial.continuousNoise = true;
+  TMC2209Stepper::Status status = {};
+  const unsigned initialReads = serial.reads, initialWrites = serial.writes;
+  const size_t initialStarts = serial.sendStarts.size();
+  uint64_t start = timeUs;
+  assert(!driver.getStatus(status));
+  assert(timeUs - start < 10000 && serial.reads - initialReads <= 64 &&
+         serial.writes == initialWrites && serial.sendStarts.size() == initialStarts);
+  start = timeUs;
+  const unsigned beforeWriteReads = serial.reads;
+  driver.write(TMC2209Stepper::ADDRESS_GCONF, 0x40);
+  assert(timeUs - start < 10000 && serial.reads - beforeWriteReads <= 64);
+  assert(serial.writes == initialWrites && serial.sendStarts.size() == initialStarts && !driver.blocking_);
+  serial.continuousNoise = false;
+  serial.response = frame(0x80000001UL);
+  assert(driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
+  serial.response.clear();
+  driver.write(TMC2209Stepper::ADDRESS_GCONF, 0x40);
+  assert(serial.writes == initialWrites + 2 && !driver.blocking_);
+}
+
+static void slidingFrames() {
+  TMC2209Stepper driver;
+  HardwareSerial serial;
+  configure(driver, serial, false);
+  TMC2209Stepper::Status status = {};
+  const std::vector<uint8_t> good = frame(0x80000001UL);
+
+  // 杂音 错寄存器及坏 CRC 帧后仍须找到匹配的合法回复
+  serial.response = {0xA5, 0x05, 0x02, 0x6F, 0x7F};
+  std::vector<uint8_t> wrongRegister = frame(0x12345678UL, 0x00);
+  serial.response.insert(serial.response.end(), wrongRegister.begin(), wrongRegister.end());
+  std::vector<uint8_t> bad = frame(0x87654321UL);
+  bad.back() ^= 1;
+  serial.response.insert(serial.response.end(), bad.begin(), bad.end());
+  serial.response.insert(serial.response.end(), good.begin(), good.end());
+  serial.response.insert(serial.response.end(), {0xCC, 0x55, 0x05});
+  assert(driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
+
+  // 上次尾噪不能污染下一次新鲜采样
+  serial.response = frame(0x40000000UL);
+  assert(driver.getStatus(status) && statusRaw(status) == 0x40000000UL);
+
+  // 窗口允许在本轮最后一个字节完成匹配 超过预算则留待新事务
+  serial.response.assign(120, 0xA5);
+  serial.response.insert(serial.response.end(), good.begin(), good.end());
+  assert(driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
+  serial.response.insert(serial.response.begin(), 0xA5);
+  assert(!driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
+  serial.response = frame(0x40000000UL);
+  assert(driver.getStatus(status) && statusRaw(status) == 0x40000000UL);
+}
+
 int main() {
   assert(crc({0x05, 0x00, 0x00}) == 0x48);
+  sharedPorts();
+  echoRecovery();
+  continuousNoise();
+  slidingFrames();
   validSamples(true);
   validSamples(false);
 
@@ -127,6 +267,22 @@ int main() {
   assert(setupSerial.gconfReads == 3);
   TMC2209Stepper::Status setupStatus = {};
   assert(setupDriver.getStatus(setupStatus) && statusRaw(setupStatus) == 0x80000001UL);
+  HardwareSerial transientWriteSerial;
+  transientWriteSerial.autoReply = true;
+  transientWriteSerial.echo = true;
+  transientWriteSerial.shortWriteFrame = 2;
+  TMC2209Stepper transientWriteDriver;
+  transientWriteDriver.setup(transientWriteSerial, 460800, 2, 39, 17);
+  assert(!transientWriteDriver.debugBlocking() && transientWriteSerial.writeFrames >= 3);
+  assert(transientWriteSerial.sendRegisters[1] == transientWriteSerial.sendRegisters[2]);
+  HardwareSerial failedWriteSerial;
+  failedWriteSerial.autoReply = true;
+  failedWriteSerial.echo = true;
+  failedWriteSerial.shortWriteFrom = 1;
+  TMC2209Stepper failedWriteDriver;
+  failedWriteDriver.setup(failedWriteSerial, 460800, 2, 39, 17);
+  assert(failedWriteDriver.debugBlocking() && failedWriteSerial.writeFrames >= 2);
+  assert(failedWriteSerial.sendRegisters[0] == failedWriteSerial.sendRegisters[1]);
   HardwareSerial badConfirmSerial;
   badConfirmSerial.autoReply = true;
   badConfirmSerial.dropGconfFrom = 2;
@@ -171,12 +327,12 @@ int main() {
     assert(statusRaw(status) == 0xA5A5A5A5UL);
   }
 
+  // 错误或截断回显后的合法回复仍可同步
   serial.echo = true;
   for (int index : {0, 1, 2, 3}) {
     serial.response = frame(0x80000001UL);
     serial.echoCorruptIndex = index;
-    assert(!driver.getStatus(status));
-    assert(statusRaw(status) == 0xA5A5A5A5UL);
+    assert(driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
   }
   serial.echo = false;
   serial.echoCorruptIndex = -1;
@@ -184,10 +340,11 @@ int main() {
   serial.echo = true;
   for (int length : {1, 2, 3}) {
     serial.echoPrefixLength = length;
-    assert(!driver.getStatus(status) && statusRaw(status) == 0xA5A5A5A5UL);
+    assert(driver.getStatus(status) && statusRaw(status) == 0x80000001UL);
   }
   serial.echo = false;
   serial.echoPrefixLength = -1;
+  std::memset(&status, 0xA5, sizeof(status));
 
   // 写请求中断不能作为有效回复
   serial.failWriteAt = 2;
