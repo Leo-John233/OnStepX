@@ -573,6 +573,12 @@ PEC status characters from `:$QZ?#`:
 | `R` | Recording |
 | `.` | Index detected this second |
 
+### RA brake exchange with SmartWebServer
+
+On MaxESP4 with an axis-1 TMC5160, the companion SWS firmware uses a separate RA brake exchange. Its request is `:GXbMPTT#`, where `M` selects automatic protection (A), stop and lock (D), manual release (H), explicit fault reset (R) or native operation (X). `P` reports the ESP-07S output level, and `TT` acknowledges the previous response token in uppercase hexadecimal. Token 00 starts synchronization.
+
+The response is `TTLSVV#`. `L` is the requested output level (1 releases). `S` identifies waiting (0), ready (1), stopping (2), fault (3), link timeout (4) or confirmed native operation (5). Bits 0–7 of `VV` hold ST, OA, OB, GA, GB, OT, PW and GF in that order. FF identifies unavailable feedback. The output level acknowledges an electrical command. Mechanical brake position requires separate measurement.
+
 ### `:GXUa#` Driver Status Flags
 
 Local ASCII replies are comma-separated flag mnemonics:
