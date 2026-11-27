@@ -403,11 +403,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--cxx', default='g++')
     args = parser.parse_args()
-    for name in ('brake_policy', 'brake_lease'):
-        brake_exe = OUT / (name + '.exe')
-        subprocess.run([args.cxx, '-std=c++11', str(ROOT / ('tests/migration/' + name + '.cpp')), '-o', str(brake_exe)], check=True)
-        subprocess.run([str(brake_exe)], check=True)
-        if name == 'brake_lease': print('brake_lease: PASS', flush=True)
+    brake_exe = OUT / 'brake_policy.exe'
+    subprocess.run([args.cxx, '-std=c++11', str(ROOT / 'tests/migration/brake_policy.cpp'), '-o', str(brake_exe)], check=True)
+    subprocess.run([str(brake_exe)], check=True)
     sws_src = ROOT.parent / 'SmartWebServer' / 'src'
     brake_link = OUT / 'brake_link.exe'
     subprocess.run([args.cxx, '-std=c++11', '-I' + str(sws_src),

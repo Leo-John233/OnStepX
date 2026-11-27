@@ -575,9 +575,11 @@ PEC status characters from `:$QZ?#`:
 
 ### RA brake exchange with SmartWebServer
 
-On MaxESP4 with an axis-1 TMC5160 (SPI) or TMC2209 (UART with RX), the companion SWS firmware uses a separate RA brake exchange. Its request is `:GXbMPTT#`, where `M` selects automatic protection (A), stop and lock (D), manual release (H), explicit fault reset (R) or native operation (X). `P` reports the ESP-07S output level, and `TT` acknowledges the previous response token in uppercase hexadecimal. Token 00 starts synchronization.
+On MaxESP4 with an axis-1 TMC5160 (SPI) or TMC2209 (UART with RX), the companion SWS firmware sends `:GXbMP#` over the existing LX200 serial connection. `M` selects automatic protection (A), stop and lock (D), manual release (H), explicit fault reset (R) or native operation (X). `P` is the ESP-07S GPIO5 readback (0 or 1).
 
-The response is `TTLSVV#`. `L` is the requested output level (1 releases). `S` identifies waiting (0), ready (1), stopping (2), fault (3), link timeout (4) or confirmed native operation (5). Bits 0–7 of `VV` hold ST, OA, OB, GA, GB, OT, PW and GF in that order. FF identifies unavailable feedback. The output level acknowledges an electrical command. Mechanical brake position requires separate measurement.
+The response is `LSVV#`. `L` is the requested output level (1 releases). `S` identifies waiting (0), ready (1), stopping (2), drive fault (3), link timeout (4) or confirmed native operation (5). Bits 0–7 of the uppercase hexadecimal field `VV` hold ST, OA, OB, GA, GB, OT, PW and GF in that order. FF identifies unavailable feedback. Each valid request records its receive time and returns the current cached response. After 3000 ms without a valid request, the mount task stops motion and the RA step timer while preserving drive enable. SWS uses a 1000 ms normal interval, 200 ms retry interval and a 4000 ms minimum brake timeout. The GPIO readback measures the electrical output. Mechanical brake position requires separate measurement.
+
+After sustained reply loss, SWS pauses brake requests before applying its fallback so that requests still reaching the mount on a one-way link cannot keep refreshing the watchdog. The mount's stop action runs in the normal task scheduler. Update OnStepX and SWS together to use this frame format.
 
 ### `:GXUa#` Driver Status Flags
 

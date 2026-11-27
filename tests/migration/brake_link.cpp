@@ -19,44 +19,79 @@ struct BrakeLink {
   bool hardFault = false;
   bool transmit = true;
   bool receive = true;
+  bool dropNextReply = false;
+  bool identityLost = false;
   uint32_t stoppedAt = 0;
   uint32_t lockedAt = 0;
+  uint32_t lastRequestAt = 0;
+  uint32_t lastRequestAtStop = 0;
+  uint32_t lastReplyAt = 0;
+  static constexpr uint32_t transactionTimeout = 200;
 
   BrakeLink(bool native = false) {
     mount.init(false, false);
-    sws.begin(native, true, now);
+    sws.begin(native, !native, now);
+  }
+
+  uint32_t replyTimeoutAt = 0;
+
+  void pollMount() {
+    const bool movingWasAllowed = mount.motionAllowed();
+    const MountBrakePolicy::Feedback sample = {driverReady, stopped, hardFault, softFault,
+      uint8_t(stopped ? 1 : 0), now / 220 + 1, now / 220 * 220};
+    mount.poll(now, sample, stopped, true);
+    if (const auto save = mount.storageRequest()) mount.storageComplete(save, true);
+    if (movingWasAllowed && !mount.motionAllowed()) {
+      stoppedAt = now;
+      lastRequestAtStop = lastRequestAt;
+    }
+  }
+
+  void exchange() {
+    const char mode = sws.prepare(now);
+    char text[5] = {};
+    if (transmit) {
+      lastRequestAt = now;
+      mount.exchange(mode, sws.released(), now, text);
+    }
+    BrakeReply reply;
+    if (receive && !dropNextReply && parseBrakeReply(text, reply)) {
+      lastReplyAt = now;
+      sws.receive(reply, now);
+    } else {
+      dropNextReply = false;
+      replyTimeoutAt = now + transactionTimeout;
+    }
   }
 
   void advance(uint32_t duration) {
     const uint32_t until = now + duration;
     while (now < until) {
       now += 10;
-      bool movingWasAllowed = mount.motionAllowed();
-      MountBrakePolicy::Feedback sample = {driverReady, stopped, hardFault, softFault,
-        uint8_t(stopped ? 1 : 0), now / 220 + 1, now / 220 * 220};
-      mount.poll(now, sample, stopped, false, true);
-      if (mount.storageRequest()) mount.storageComplete(mount.storageRequest(), true);
-      if (movingWasAllowed && !mount.motionAllowed()) stoppedAt = now;
-      const bool open = sws.released();
-      sws.tick(now);
-      if (sws.due(now)) {
-        uint8_t ack;
-        const char mode = sws.prepare(ack, now);
-        char text[16] = {};
-        if (transmit) mount.exchange(mode, sws.released(), ack, now, text);
-        BrakeReply reply;
-        if (receive && parseBrakeReply(text, reply)) sws.receive(reply, now);
-        else sws.miss(now);
+      pollMount();
+      const bool wasReleased = sws.released();
+      if (replyTimeoutAt == now) {
+        sws.miss(now);
+        replyTimeoutAt = 0;
       }
-      if (open && !sws.released()) lockedAt = now;
+      sws.tick(now, identityLost);
+      if (!replyTimeoutAt && !identityLost && sws.due(now)) exchange();
+      if (wasReleased && !sws.released()) lockedAt = now;
     }
   }
 };
 
 int main() {
+  BrakeReply reply;
+  assert(parseBrakeReply("1101", reply) && reply.target && reply.status == 1 && reply.driver == 1);
+  assert(!parseBrakeReply("011101", reply));
+
   BrakeLink normal;
   normal.advance(12000);
   assert(normal.sws.released() && normal.mount.motionAllowed());
+  normal.dropNextReply = true;
+  normal.advance(3500);
+  assert(!normal.dropNextReply && normal.sws.released() && normal.mount.motionAllowed());
   normal.sws.setProtection(false);
   normal.advance(8000);
   assert(!normal.sws.released() && !normal.mount.motionAllowed());
@@ -83,16 +118,25 @@ int main() {
   assert(!hard.mount.motionAllowed() && hard.mount.hardStop() && !hard.sws.released());
   assert(hard.mount.driverShutdownRequired());
 
-  for (bool reverse : {false, true}) {
+  for (const bool oneWay : {false, true}) {
     BrakeLink link;
     link.advance(12000);
     assert(link.mount.motionAllowed());
-    link.transmit = reverse;
-    link.receive = !reverse;
-    link.advance(11000);
+    link.stopped = false;
+    link.transmit = oneWay;
+    link.receive = false;
+    const uint32_t lastReply = link.lastReplyAt;
+    link.advance(7000);
     assert(link.sws.lost() && !link.sws.released());
     assert(link.stoppedAt && link.lockedAt > link.stoppedAt);
+    assert(link.stoppedAt - link.lastRequestAtStop == 3000);
+    assert(link.lockedAt - lastReply >= 4000);
     assert(!link.mount.driverShutdownRequired());
+    std::printf("%s outage: STEP hold %lu ms after last request, brake lock %lu ms after last reply\n",
+                oneWay ? "One-way" : "Full",
+                static_cast<unsigned long>(link.stoppedAt - link.lastRequestAtStop),
+                static_cast<unsigned long>(link.lockedAt - lastReply));
+    link.stopped = true;
     link.transmit = link.receive = true;
     link.advance(8000);
     assert(!link.mount.motionAllowed());
@@ -100,6 +144,14 @@ int main() {
     link.advance(12000);
     assert(!link.sws.lost() && link.sws.released() && link.mount.motionAllowed());
   }
+
+  BrakeLink identity;
+  identity.advance(12000);
+  const auto lastRequest = identity.lastRequestAt;
+  identity.identityLost = true;
+  identity.advance(5000);
+  assert(identity.lastRequestAt == lastRequest && !identity.mount.motionAllowed() && identity.sws.lost());
+  assert(identity.lockedAt > identity.stoppedAt && !identity.mount.driverShutdownRequired());
 
   BrakeLink native(true);
   native.driverReady = false;
@@ -109,5 +161,15 @@ int main() {
   MountBrakePolicy reboot;
   reboot.init(true, true);
   assert(reboot.native() && reboot.motionAllowed());
-  std::puts("PASS: startup, runtime off, offline manual release, both one-way outages, reset and native cold boot");
+
+  // 从已保存 OFF 的主控重新启用 SWS 时仍须等待驱动健康
+  BrakeLink reenabled;
+  reenabled.mount.init(true, true);
+  reenabled.driverReady = false;
+  reenabled.advance(6000);
+  assert(!reenabled.sws.released() && !reenabled.mount.motionAllowed());
+  reenabled.driverReady = true;
+  reenabled.advance(12000);
+  assert(reenabled.sws.released() && reenabled.mount.motionAllowed());
+  std::puts("PASS: startup, isolated reply loss, shutdown modes, one-way and full outages, identity loss, reset and native cold boot");
 }
