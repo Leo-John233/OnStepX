@@ -19,6 +19,7 @@ def main():
 #include <cassert>
 #include <cstdint>
 #include "../../src/lib/axis/motor/stepDir/BrakeLease.h"
+#define IRAM_ATTR
 #define SQUARE 1
 #define PULSE 2
 #define DirNone 253

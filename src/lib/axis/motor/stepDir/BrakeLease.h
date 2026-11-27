@@ -2,17 +2,14 @@
 
 #include <stdint.h>
 
-#ifndef IRAM_ATTR
-#define IRAM_ATTR
-#endif
-
 // 调用方需同步主循环和步进中断
 class StepDirBrakeLease {
   public:
     static const uint64_t timeoutUs = 4000000ULL;
 
-    bool IRAM_ATTR required() const { return required_; }
-    bool IRAM_ATTR armed() const { return armed_; }
+    // 内联到调用处 中断路径使用所在函数的指令内存
+    __attribute__((always_inline)) bool required() const { return required_; }
+    __attribute__((always_inline)) bool armed() const { return armed_; }
 
     static bool anchor(uint64_t now, uint32_t sentAtMs, uint64_t &sentAt) {
       const uint64_t rounded = now - now % 1000ULL;
@@ -47,7 +44,7 @@ class StepDirBrakeLease {
       return true;
     }
 
-    bool IRAM_ATTR allowed(uint64_t now) {
+    __attribute__((always_inline)) bool allowed(uint64_t now) {
       if (!armed_) return false;
       if (now - renewedAt_ >= timeoutUs) {
         armed_ = false;
