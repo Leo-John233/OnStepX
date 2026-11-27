@@ -503,6 +503,7 @@ bool Axis::isSlewing() {
 void Axis::poll() {
   // make sure we're ready
   if (axisNumber == 0) return;
+  const uint32_t holdGeneration = motionHoldGeneration;
 
   // check physical limit switches
   updatePhysicalLimits();
@@ -539,6 +540,7 @@ void Axis::poll() {
     }
   }
   Y;
+  if (holdGeneration != motionHoldGeneration) return;
 
   // slewing
   if (autoRate != AR_NONE && !motor->inBacklash) {
@@ -627,6 +629,7 @@ void Axis::poll() {
     if (commonMinMaxSensed || motionError(DIR_BOTH) || motorFault()) baseFreq = 0.0F;
   }
   Y;
+  if (holdGeneration != motionHoldGeneration) return;
 
   setFrequency(freq);
 
@@ -663,7 +666,21 @@ void Axis::setFrequencySlew(float frequency) {
   if (!isnan(abortAccelTime)) abortAccelRateFs = (slewFreq/abortAccelTime)/FRACTIONAL_SEC;
 }
 
+void Axis::setMotionHold(bool hold) {
+  if (motionHold != hold) {
+    motionHold = hold;
+    ++motionHoldGeneration;
+  }
+  motor->setMotionHold(hold);
+}
+
 void Axis::setFrequency(float frequency) {
+  const uint32_t holdGeneration = motionHoldGeneration;
+  if (motionHold) {
+    motor->setFrequencySteps(0.0F);
+    return;
+  }
+
   const unsigned long now = millis();
 
   frequency *= scaleFreq;
@@ -694,6 +711,9 @@ void Axis::setFrequency(float frequency) {
       if (maxFreq != 0.0F && frequency > maxFreq) frequency = maxFreq;
     }
   }
+
+  // 让出执行权期间的保持切换使本次旧频率失效
+  if (motionHold || holdGeneration != motionHoldGeneration) return;
 
   // apply base frequency as required
   if (enabled) {

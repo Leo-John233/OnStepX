@@ -24,7 +24,6 @@
 #include "tmc/tmcStepper/tmc5160/Tmc5160.h"
 #include "tmc/tmcStepper/tmc5161/Tmc5161.h"
 #include "../Motor.h"
-#include "BrakeLease.h"
 
 typedef struct StepDirPins {
   int16_t step;
@@ -78,11 +77,7 @@ class StepDirMotor : public Motor {
 
     void setBrakeFeedbackEnabled(bool enabled) { driver->setBrakeFeedbackEnabled(enabled); }
     DriverFeedback getBrakeFeedback() { if (ready) { driver->updateStatus(); return driver->getBrakeFeedback(); } return {errorStatus, 0, 0, false}; }
-    void setBrakeLeaseRequired(bool required);
-    bool armBrakeLease(uint32_t sentAtMs);
-    bool renewBrakeLease(uint32_t sentAtMs);
-    void disarmBrakeLease();
-    bool brakeLeaseTripped();
+    void setMotionHold(bool hold) override;
 
     // get movement frequency in steps per second
     float getFrequencySteps();
@@ -156,8 +151,9 @@ class StepDirMotor : public Motor {
 
     void resetToTrackingBaseline();
 
-    bool brakeStepAllowed();
-    StepDirBrakeLease brakeLease;
+    volatile bool motionHoldRequested = false;
+    volatile bool motionStepsBlocked = false;
+    volatile uint32_t motionHoldGeneration = 0;
 
     uint8_t taskHandle = 0;
 

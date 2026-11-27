@@ -7,18 +7,6 @@
 
 #include "../../../tasks/OnTask.h"
 
-#ifdef ESP32
-  #include <esp_timer.h>
-#endif
-
-static uint64_t IRAM_ATTR brakeLeaseClock() {
-  #ifdef ESP32
-    return (uint64_t)esp_timer_get_time();
-  #else
-    return (uint64_t)millis() * 1000ULL;
-  #endif
-}
-
 static StepDirMotor *stepDirMotorInstance[9];
 
 #ifndef AXIS1_STEP_PIN
@@ -211,6 +199,9 @@ void StepDirMotor::setFrequencySteps(float frequency) {
 
   if (!enabled) { stopStepTimerAndClearPulse(); return; }
 
+  const uint32_t holdGeneration = motionHoldGeneration;
+  if (motionHoldRequested || (motionStepsBlocked && frequency == 0.0F)) return;
+
   // chart acceleration
   #if DEBUG != OFF && defined(DEBUG_STEPDIR_ACCEL)
     if (axisNumber == DEBUG_STEPDIR_ACCEL) {
@@ -239,6 +230,9 @@ void StepDirMotor::setFrequencySteps(float frequency) {
   if (!inBacklash) modeSwitch();
 
   Y;
+  // 让出执行权期间的保持切换使本次旧频率失效
+  if (motionHoldRequested || holdGeneration != motionHoldGeneration) return;
+
   // negative frequency, convert to positive and reverse the direction
   int dir = 0;
   if (frequency > 0.0F) dir = 1; else if (frequency < 0.0F) { frequency = -frequency; dir = -1; }
@@ -293,6 +287,13 @@ void StepDirMotor::setFrequencySteps(float frequency) {
     noInterrupts();
     step = dir;
     interrupts();
+  }
+
+  // 只有新的非零频率才能开放排队中的步进回调
+  if (lastPeriod != 0 && motionStepsBlocked) {
+    cli();
+    if (!motionHoldRequested && holdGeneration == motionHoldGeneration) motionStepsBlocked = false;
+    sei();
   }
 }
 
@@ -371,55 +372,16 @@ bool StepDirMotor::enableMoveFast(const bool fast) {
   return true;
 }
 
-void StepDirMotor::setBrakeLeaseRequired(bool required) {
+void StepDirMotor::setMotionHold(bool hold) {
   cli();
-  const bool wasRequired = brakeLease.required();
-  brakeLease.setRequired(required);
-  if (required && !wasRequired) {
-    digitalWriteF(Pins->step, stepClr);
-    takeStep = false;
+  const bool changed = hold != motionHoldRequested;
+  if (changed) {
+    motionHoldRequested = hold;
+    ++motionHoldGeneration;
+    if (hold) motionStepsBlocked = true;
   }
   sei();
-}
-
-bool StepDirMotor::armBrakeLease(uint32_t sentAtMs) {
-  cli();
-  const uint64_t now = brakeLeaseClock();
-  uint64_t sentAt = 0;
-  const bool result = StepDirBrakeLease::anchor(now, sentAtMs, sentAt) && brakeLease.arm(now, sentAt);
-  sei();
-  return result;
-}
-
-bool StepDirMotor::renewBrakeLease(uint32_t sentAtMs) {
-  cli();
-  const uint64_t now = brakeLeaseClock();
-  uint64_t sentAt = 0;
-  const bool expired = brakeLease.tripped(now);
-  const bool result = !expired && StepDirBrakeLease::anchor(now, sentAtMs, sentAt) && brakeLease.renew(now, sentAt);
-  sei();
-  return result;
-}
-
-void StepDirMotor::disarmBrakeLease() {
-  cli();
-  if (brakeLease.required()) {
-    brakeLease.disarm();
-    digitalWriteF(Pins->step, stepClr);
-    takeStep = false;
-  }
-  sei();
-}
-
-bool StepDirMotor::brakeLeaseTripped() {
-  cli();
-  const bool result = brakeLease.tripped(brakeLease.armed() ? brakeLeaseClock() : 0);
-  sei();
-  return result;
-}
-
-IRAM_ATTR bool StepDirMotor::brakeStepAllowed() {
-  return brakeLease.armed() && brakeLease.allowed(brakeLeaseClock());
+  if (changed && hold && ready) stopStepTimerAndClearPulse();
 }
 
 // gard local guarantee: stop the step generator and force STEP inactive.
@@ -500,7 +462,7 @@ IRAM_ATTR void StepDirMotor::move(const int16_t stepPin) {
     digitalWriteF(stepPin, stepClr);
   #endif
 
-  if (brakeLease.required() && !brakeStepAllowed()) {
+  if (motionStepsBlocked) {
     digitalWriteF(stepPin, stepClr);
     takeStep = false;
     return;
@@ -587,7 +549,7 @@ IRAM_ATTR void StepDirMotor::moveFF(const int16_t stepPin) {
     digitalWriteF(stepPin, stepClr);
   #endif
 
-  if (brakeLease.required() && !brakeStepAllowed()) {
+  if (motionStepsBlocked) {
     digitalWriteF(stepPin, stepClr);
     takeStep = false;
     return;
@@ -621,7 +583,7 @@ IRAM_ATTR void StepDirMotor::moveFR(const int16_t stepPin) {
     digitalWriteF(stepPin, stepClr);
   #endif
 
-  if (brakeLease.required() && !brakeStepAllowed()) {
+  if (motionStepsBlocked) {
     digitalWriteF(stepPin, stepClr);
     takeStep = false;
     return;

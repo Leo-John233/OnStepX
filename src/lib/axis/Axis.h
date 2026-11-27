@@ -400,11 +400,7 @@ public:
 
   void setBrakeFeedbackEnabled(bool enabled) { motor->setBrakeFeedbackEnabled(enabled); }
   DriverFeedback getBrakeFeedback() { return motor->getBrakeFeedback(); }
-  void setBrakeLeaseRequired(bool required) { motor->setBrakeLeaseRequired(required); }
-  bool armBrakeLease(uint32_t sentAtMs) { return motor->armBrakeLease(sentAtMs); }
-  bool renewBrakeLease(uint32_t sentAtMs) { return motor->renewBrakeLease(sentAtMs); }
-  void disarmBrakeLease() { motor->disarmBrakeLease(); }
-  bool brakeLeaseTripped() { return motor->brakeLeaseTripped(); }
+  void setMotionHold(bool hold);
 
   // enables or disables software based position range limits
   // \param state: true to enable or false to disable
@@ -488,6 +484,8 @@ private:
 
   bool enabled = false;    // enabled or disabled axis and motor power
   bool limitsCheck = true; // enabled or disabled software range limits check
+  bool motionHold = false;
+  uint32_t motionHoldGeneration = 0;
 
   uint8_t homeSenseHandle = 0; // home sensor handle
   uint8_t minSenseHandle = 0;  // min sensor handle
