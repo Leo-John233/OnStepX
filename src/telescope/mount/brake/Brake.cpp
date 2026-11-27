@@ -67,7 +67,6 @@ bool Brake::command(char* reply, const char* parameter) {
 }
 
 void Brake::poll() {
-  const uint32_t now = millis();
   const bool needsProtection = !policy.native();
   if (required != needsProtection) {
     required = needsProtection;
@@ -98,6 +97,8 @@ void Brake::poll() {
   }
   const bool stopped = !mount.isTracking() && !mount.isSlewing() && guide.state == GU_NONE &&
                        goTo.state == GS_NONE && home.state == HS_NONE;
+  // 驱动回读可能跨毫秒 使用采样完成后的时钟计算帧龄
+  const uint32_t now = millis();
   policy.poll(now, sample, stopped, armed && axis1.brakeLeaseTripped(), axis1.isEnabled());
 
   if (policy.native()) {

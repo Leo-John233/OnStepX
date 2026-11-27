@@ -295,12 +295,13 @@ void StepDirDriver::updateStatus() {
                      status.overTemperature;
 
       if (brakeFeedbackEnabled) {
-        brakeFeedback.valid = valid;
         if (valid) {
+          // 只有实际读到新帧才发布快照 失败时由采样时间决定是否过期
           brakeFeedback.status = status;
           brakeFeedback.status.active = true;
           brakeFeedback.sampledAtMs = millis();
           ++brakeFeedback.generation;
+          brakeFeedback.valid = true;
         }
         if (!nativeRegisterStatus) status = nativeStatus;
       }

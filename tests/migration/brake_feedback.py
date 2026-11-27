@@ -46,6 +46,11 @@ struct StepDirDriver {
 };
 ''' + methods + r'''
 int main() {
+  StepDirDriver cold;
+  cold.readValid = false;
+  cold.setBrakeFeedbackEnabled(true); cold.updateStatus();
+  assert(!cold.brakeFeedback.valid && cold.brakeFeedback.generation == 0);
+  assert(cold.brakeFeedback.sampledAtMs == 0);
   StepDirDriver d;
   d.status.outputB.openLoad = true;
   d.updateStatus(); assert(d.reads == 0);
@@ -59,13 +64,19 @@ int main() {
   nowMs = 1201; d.updateStatus();
   assert(d.reads == 2 && d.brakeFeedback.generation == 2 && d.brakeFeedback.sampledAtMs == 1201);
   d.readValid = false; nowMs = 1402; d.updateStatus();
-  assert(d.reads == 3 && !d.brakeFeedback.valid && d.brakeFeedback.generation == 2);
+  assert(d.reads == 3 && d.brakeFeedback.valid && d.brakeFeedback.generation == 2);
   assert(d.brakeFeedback.sampledAtMs == 1201 && !d.status.fault);
+  assert(d.brakeFeedback.status.outputA.shortToGround && d.brakeFeedback.status.standstill);
   assert(!d.status.outputA.shortToGround && d.status.outputB.openLoad && !d.status.standstill);
   d.setBrakeFeedbackEnabled(false); nowMs = 2000; d.updateStatus();
-  assert(d.reads == 3 && !d.status.fault);
+  assert(d.reads == 3 && !d.status.fault && !d.brakeFeedback.valid);
   d.statusMode = ON; d.updateStatus();
   assert(d.reads == 4 && d.status.fault);
+  d.setBrakeFeedbackEnabled(true); d.updateStatus();
+  assert(!d.brakeFeedback.valid && d.brakeFeedback.generation == 2);
+  d.readValid = true; nowMs += 201; d.updateStatus();
+  assert(d.brakeFeedback.valid && d.brakeFeedback.generation == 3);
+  assert(d.brakeFeedback.sampledAtMs == nowMs);
 }
 ''')
     spi = method('src/lib/axis/motor/stepDir/tmc/legacy/TmcSPI.cpp',

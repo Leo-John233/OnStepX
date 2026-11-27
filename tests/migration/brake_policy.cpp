@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include "../../src/telescope/mount/brake/BrakePolicy.h"
 
 struct Rig {
@@ -73,13 +74,26 @@ int main() {
   a.step(1500); a.send('A'); a.step(500);
   assert(a.policy.motionAllowed());
 
+  // 单帧停稳反馈重复轮询不能累计出第二帧或连续健康时间
+  Rig one;
+  one.send('A', true); one.step(100); one.send('A');
+  one.f.generation = 1; one.f.sampledAt = one.now;
+  for (uint32_t offset : {0U, 250U, 500U, 750U}) {
+    one.policy.poll(one.f.sampledAt + offset, one.f, true, false, true);
+    assert(!one.policy.storageRequest() && !one.policy.motionAllowed());
+  }
+
   // 驱动关闭时先请求使能 重新积累健康反馈后才能松闸
   Rig drive;
   drive.driveEnabled = false;
   drive.send('A', true); drive.step(1500); drive.send('A'); drive.step(1500); drive.send('A');
   assert(drive.enableRequested && !drive.level && !drive.policy.motionAllowed());
   drive.driveEnabled = true;
-  drive.step(300); drive.send('A');
+  drive.step(200);
+  // 即使停稳已确认 同一帧也不能单凭经过 500 毫秒完成健康确认
+  drive.now += 500;
+  drive.policy.poll(drive.now, drive.f, true, false, true);
+  drive.send('A');
   assert(!drive.level);
   drive.step(600); drive.send('A');
   assert(drive.level && !drive.policy.motionAllowed());
@@ -142,12 +156,28 @@ int main() {
   hard.step(100); hard.send('A', true);
   assert(!hard.level && !hard.policy.motionAllowed() && hard.policy.driverShutdownRequired());
 
-  // 曾经运动后不能因反馈失效就把超时当作停稳切换 OFF
+  // 读失败保留同一代快照 750 毫秒仍可用 超过后必须跳闸
+  Rig recovered; recovered.autoReady(); recovered.send('A');
+  recovered.now = recovered.f.sampledAt + 500;
+  recovered.policy.poll(recovered.now, recovered.f, true, false, true);
+  recovered.step(600);
+  assert(recovered.policy.motionAllowed() && !recovered.policy.driverShutdownRequired());
+
+  Rig age; age.autoReady(); age.send('A');
+  const uint32_t sampled = age.f.sampledAt;
+  for (uint32_t offset : {250U, 500U, 750U, 751U}) {
+    age.policy.poll(sampled + offset, age.f, true, false, true);
+    assert(age.policy.driverShutdownRequired() == (offset > 750));
+    assert(age.policy.motionAllowed() == (offset <= 750));
+  }
+
+  // 曾经运动后不能因反馈超龄就把超时当作停稳切换 OFF
   Rig invalid; invalid.autoReady();
   invalid.localStopped = false; invalid.f.standstill = false;
   assert(!invalid.policy.driverShutdownRequired());
-  invalid.send('X'); invalid.f.valid = false;
-  invalid.step(100);
+  invalid.send('X');
+  invalid.now = invalid.f.sampledAt + 751;
+  invalid.policy.poll(invalid.now, invalid.f, false, false, true);
   assert(invalid.policy.driverShutdownRequired());
   invalid.step(1400); invalid.send('X'); invalid.step(1000);
   assert(!invalid.policy.native() && !invalid.policy.motionAllowed());
