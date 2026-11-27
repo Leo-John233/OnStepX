@@ -21,6 +21,7 @@
 #include "st4/St4.h"
 #include "startupAuthority/StartupAuthority.h"
 #include "status/Status.h"
+#include "brake/Brake.h"
 
 #if MOUNT_COORDS_MEMORY == ON && (NV_DRIVER != NV_MB85RC32 && NV_DRIVER != NV_MB85RC64 && NV_DRIVER != NV_MB85RC256)
   #error "Configuration (Config.h): Setting MOUNT_COORDS_MEMORY requires a NV storage device with very high write endurance (FRAM)"
@@ -63,6 +64,7 @@ void Mount::init() {
       }
     #endif
   }
+  brake.init();
 }
 
 void Mount::begin() {
@@ -225,6 +227,7 @@ void Mount::begin() {
   VF("MSG: Mount, start tracking monitor task (rate 1000ms priority 6)... ");
   if (tasks.add(1000, 0, true, 6, mountWrapper, "MtTrack")) { VLF("success"); } else { VLF("FAILED!"); }
 
+  brake.begin();
   update();
   autostart();
 }
@@ -278,6 +281,7 @@ void Mount::autostart() {
 void Mount::autostartPostponed() {
   // wait until OnStepX is fully up and running
   if (!telescope.ready) return;
+  if (!brake.motionAllowed()) return;
 
   // stop this task if already completed
   static bool autostartComplete = false;
@@ -350,6 +354,7 @@ void Mount::autostartPostponed() {
 
 // enables or disables tracking, enabling tracking powers on the motors if necessary
 void Mount::tracking(bool state) {
+  if (state && !brake.motionAllowed()) return;
   if (state && startupAuthority.needsHome()) return;
   if (state == true) {
     enable(state);

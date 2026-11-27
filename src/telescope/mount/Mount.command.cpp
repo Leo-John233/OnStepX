@@ -15,10 +15,20 @@
 #include "limits/Limits.h"
 #include "park/Park.h"
 #include "startupAuthority/StartupAuthority.h"
+#include "brake/Brake.h"
 
 bool Mount::command(char *reply, char *command, char *parameter, bool *suppressFrame, bool *numericReply, CommandError *commandError) {
   char *conv_end;
   PrecisionMode precisionMode = PM_HIGH;
+
+  #ifdef RA_BRAKE_CONTROL_PRESENT
+    // 抱闸协议只交换缓存 不在串口处理函数访问驱动或存储
+    if (command[0] == 'G' && command[1] == 'X' && parameter[0] == 'b') {
+      if (brake.command(reply, parameter)) *numericReply = false;
+      else *commandError = CE_PARAM_FORM;
+      return true;
+    }
+  #endif
 
   if (command[0] == 'G') {
     // :GA#       Get Mount Altitude
@@ -431,6 +441,7 @@ bool Mount::command(char *reply, char *command, char *parameter, bool *suppressF
     if (command[1] == '-') { site.setSiderealPeriod(site.getSiderealPeriod() + hzToSubMicros(0.02F)); } else
     if (command[1] == 'R') { site.setSiderealPeriod(SIDEREAL_PERIOD); } else
     if (command[1] == 'e') {
+      if (!brake.motionAllowed()) { *commandError = CE_SLEW_ERR_IN_STANDBY; return true; }
       if (startupAuthority.needsHome()) { *commandError = CE_SLEW_ERR_IN_STANDBY; return true; }
       #if GOTO_FEATURE == ON
         if (park.state != PS_PARKED) {

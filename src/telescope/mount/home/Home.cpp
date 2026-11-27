@@ -10,6 +10,7 @@
 
 #include "../../Telescope.h"
 #include "../Mount.h"
+#include "../brake/Brake.h"
 #include "../goto/Goto.h"
 #include "../guide/Guide.h"
 #include "../limits/Limits.h"
@@ -49,6 +50,7 @@ void Home::init() {
 
 // move mount to the home position
 CommandError Home::request() {
+    if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
     if (state != HS_NONE) { abort(); return CE_SLEW_IN_MOTION; }
     #if GOTO_FEATURE == OFF
       DLF("WRN: Mount, home rejected because goto is disabled");

@@ -10,6 +10,7 @@
 
 #include "../../Telescope.h"
 #include "../Mount.h"
+#include "../brake/Brake.h"
 #include "../coordinates/Transform.h"
 #include "../guide/Guide.h"
 #include "../home/Home.h"
@@ -78,6 +79,7 @@ CommandError Goto::request() {
 
 // goto equatorial position (Native or Mount coordinate system)
 CommandError Goto::request(Coordinate coords, PierSideSelect pierSideSelect, bool native) {
+  if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
   if (pendingAlignStars && home.state != HS_HOMING) return CE_SLEW_IN_MOTION;
   // 无传感器时只放行恢复性回原点
   const bool recoveryHome = home.state == HS_HOMING && !home.hasSense && startupAuthority.canReturnHome();

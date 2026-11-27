@@ -2,6 +2,7 @@
 // telescope mount control, guiding
 
 #include "Guide.h"
+#include "../brake/Brake.h"
 
 #ifdef MOUNT_PRESENT
 
@@ -341,6 +342,7 @@ bool Guide::validAxis2(GuideAction guideAction) {
 
 // general validation of guide request
 CommandError Guide::validate(int axis, GuideAction guideAction) {
+  if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
   if (home.state == HS_HOMING && guideAction != GA_HOME) return CE_SLEW_IN_MOTION;
   if (!mount.isEnabled()) {
     mount.enable(true);

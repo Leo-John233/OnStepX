@@ -15,6 +15,7 @@ def startup(cxx):
 using CommandError=int;
 enum {CE_NONE,HS_HOMING,PS_PARKED};
 struct {bool ready=true;} telescope;
+struct {bool allowed=true;bool motionAllowed(){return allowed;}} brake;
 struct {bool stopped=false;void setDurationComplete(int){stopped=true;} int getHandleByName(const char*){return 1;}}tasks;
 struct {bool isEquatorial(){return true;}}transform;
 struct {bool isDateTimeReady(){return true;}}site;
@@ -33,7 +34,7 @@ struct Mount {void tracking(bool v){if(!startupAuthority.locked)::tracking=v;}vo
     }
     for name, test in cases.items():
         flags = ['-DTRACK_AUTOSTART=' + ('ON' if name in ('sensor', 'park_restore') else 'OFF')]
-        run(cxx, 'startup_' + name, prefix + body + '\nint main(){Mount m;' + test + 'm.autostartPostponed();assert(tasks.stopped);}', flags)
+        run(cxx, 'startup_' + name, prefix + body + '\nint main(){Mount m;brake.allowed=false;m.autostartPostponed();assert(!tasks.stopped&&park.calls==0&&home.calls==0);brake.allowed=true;' + test + 'm.autostartPostponed();assert(tasks.stopped);}', flags)
 
 def alignment(cxx):
     body = method('src/telescope/mount/goto/Goto.cpp', 'CommandError Goto::requestAlignment(')
@@ -99,6 +100,7 @@ enum{CE_NONE,CE_SLEW_ERR_OUTSIDE_LIMITS,CE_SLEW_IN_MOTION,CE_SLEW_ERR_IN_STANDBY
 enum{GA_NONE,GA_FORWARD,GA_REVERSE,GA_SPIRAL,GA_HOME,GR_CUSTOM=10,GR_MAX=9};
 enum{GU_NONE,GU_HOME_GUIDE,GU_HOME_GUIDE_ABORT,GU_GUIDE,GU_PULSE_GUIDE,HS_HOMING=1,PS_PARKED=1,GS_NONE=0,PIER_SIDE_WEST=1,CR_MOUNT=0};
 float degToRadF(float x){return x;}unsigned long millis(){return 0;}
+struct{bool allowed=true;bool motionAllowed(){return allowed;}}brake;
 struct{int state=0;}home,park;
 struct{int state=0;void abort(){}}goTo;
 struct{bool on=true,error=true;bool isEnabled(){return on;}bool isError(){return error;}}limits;
@@ -121,6 +123,7 @@ struct Guide{int state=GU_NONE,pierSide=0,guideActionAxis1=0,guideActionAxis2=0;
     run(cxx, 'independent_escape', prefix + body + r"""
 int main(){
  Guide g;
+ brake.allowed=false;assert(g.startAxis1(GA_REVERSE,0,1000,false)==CE_SLEW_ERR_IN_STANDBY&&axis1.slews==0);brake.allowed=true;
  assert(g.startAxis1(GA_REVERSE,0,1000,false)==CE_NONE&&axis1.slews==1&&g.state==GU_GUIDE);
  assert(g.startAxis1(GA_FORWARD,0,1000,false)==CE_SLEW_ERR_OUTSIDE_LIMITS);
  assert(g.startAxis1(GA_REVERSE,0,1000,true)==CE_SLEW_ERR_OUTSIDE_LIMITS);

@@ -32,6 +32,7 @@ enum {CR_MOUNT_EQU,PSS_EAST_ONLY,PIER_SIDE_NONE,PIER_SIDE_EAST,PIER_SIDE_WEST,GE
 constexpr double PI=3.141592653589793;
 double degToRad(double x){return x*PI/180;} double arcsecToRad(double x){return degToRad(x/3600);} double radToDeg(double x){return x*180/PI;}
 struct Coordinate {double h=0,d=0,a1=0,a2=0;int pierSide=PIER_SIDE_EAST;};
+struct {bool allowed=true;bool motionAllowed(){return allowed;}} brake;
 struct {bool trust=false,locked=true,parkAllowed=true,known=false,nvError=false;
  bool trusted(){return trust&&!locked;} bool needsHome(){return locked;} bool canReturnHome(){return known;}
  bool canRestorePark(){return parkAllowed;}
@@ -70,9 +71,10 @@ struct Park {int state=PS_PARKED,nvKey=0;struct{bool saved=true;int state=PS_PAR
 def check(cxx):
     bodies = method('src/telescope/mount/home/Home.cpp', 'CommandError Home::request()') + '\n' + method('src/telescope/mount/park/Park.cpp', 'CommandError Park::restore(')
     run(cxx, 'home_request_preflight', PREFIX + bodies + r'''
-void fresh(){startupAuthority={};site={};axis1={};axis2={};mount={};limits={};goTo={};guide={};home={};park={};
+void fresh(){startupAuthority={};site={};axis1={};axis2={};mount={};limits={};goTo={};guide={};home={};park={};brake={};
  park.state=PS_UNPARKED;startupAuthority.trust=true;startupAuthority.locked=false;}
 int main(){
+ fresh();brake.allowed=false;assert(home.request()==CE_SLEW_ERR_IN_STANDBY&&guide.starts==0);
  // 两轴 正负方向及正负偏置均不能通过重复请求绕过距离检查
  for(int axis=1;axis<=2;++axis) for(int sign=-1;sign<=1;sign+=2) for(int offset=-1;offset<=1;++offset){
   fresh();mount.on=true;limits.on=true;home.failed=true;home.isRequestWithReset=true;

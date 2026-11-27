@@ -402,6 +402,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--cxx', default='g++')
     args = parser.parse_args()
+    brake_exe = OUT / 'brake_policy.exe'
+    subprocess.run([args.cxx, '-std=c++11', str(ROOT / 'tests/migration/brake_policy.cpp'), '-o', str(brake_exe)], check=True)
+    subprocess.run([str(brake_exe)], check=True)
     authority(args.cxx)
     rates(args.cxx)
     physical_limits(args.cxx)
