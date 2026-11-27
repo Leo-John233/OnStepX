@@ -2,7 +2,7 @@
 
 #include "../../../Common.h"
 
-#if defined(MOUNT_PRESENT) && PINMAP == MaxESP4 && AXIS1_DRIVER_MODEL == TMC5160
+#if defined(MOUNT_PRESENT) && PINMAP == MaxESP4 && (AXIS1_DRIVER_MODEL == TMC5160 || AXIS1_DRIVER_MODEL == TMC2209)
   #define RA_BRAKE_CONTROL_PRESENT
   #include "BrakePolicy.h"
 
