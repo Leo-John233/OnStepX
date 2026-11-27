@@ -139,13 +139,37 @@ void StepDirTmc2209::setDecayMode(int decayMode) {
 }
 
 void StepDirTmc2209::readStatus() {
-  TMC2208_n::DRV_STATUS_t status_result;
-  status_result.sr = driver->DRV_STATUS();
-  if (driver->CRCerror) { status_result.sr = 0xFFFFFFFF; }
+  uint32_t raw = driver->DRV_STATUS();
+  if (driver->CRCerror) raw = 0xFFFFFFFFUL;
+  applyStatus(raw, false);
+}
 
-  status.outputA.shortToGround  = status_result.s2ga;
+bool StepDirTmc2209::readStatusWithValidity() {
+  #if defined(SERIAL_TMC_HARDWARE_UART)
+    #if defined(SERIAL_TMC_RX) && SERIAL_TMC_RX == OFF
+      return false;
+    #endif
+  #else
+    #if SERIAL_TMC_RX_DISABLE == true
+      return false;
+    #endif
+    if (Pins->rx == OFF) return false;
+  #endif
+  if (!driver) return false;
+  const uint32_t raw = driver->DRV_STATUS();
+  // 无效帧不覆盖上次状态，也不能作为保护反馈
+  if (driver->CRCerror || raw == 0 || raw == 0xFFFFFFFFUL) return false;
+  applyStatus(raw, true);
+  return true;
+}
+
+void StepDirTmc2209::applyStatus(uint32_t raw, bool protection) {
+  TMC2208_n::DRV_STATUS_t status_result;
+  status_result.sr = raw;
+
+  status.outputA.shortToGround  = status_result.s2ga || (protection && status_result.s2vsa);
   status.outputA.openLoad       = status_result.ola;
-  status.outputB.shortToGround  = status_result.s2gb;
+  status.outputB.shortToGround  = status_result.s2gb || (protection && status_result.s2vsb);
   status.outputB.openLoad       = status_result.olb;
   status.overTemperatureWarning = status_result.otpw;
   status.overTemperature        = status_result.ot;

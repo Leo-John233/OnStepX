@@ -58,7 +58,9 @@ class StepDirTmc2209 : public TmcStepDirDriverSG {
 
   private:
     // read status from driver
-    void readStatus();
+    void readStatus() override;
+    bool readStatusWithValidity() override;
+    void applyStatus(uint32_t raw, bool protection);
 
     // set peak current and hold current multiplier
     inline void current(float mA, float mult) { driver->rms_current(round(mA*0.7071F), mult); }
@@ -67,7 +69,7 @@ class StepDirTmc2209 : public TmcStepDirDriverSG {
       SoftwareSerial *SerialTMC;
     #endif
 
-    TMC2209Stepper *driver;
+    TMC2209Stepper *driver = nullptr;
 };
 
 #endif
