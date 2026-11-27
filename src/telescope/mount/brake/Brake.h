@@ -16,8 +16,7 @@
 
     private:
       BrakePolicy policy;
-      bool required = false, armed = false, feedbackEnabled = false;
-      bool saving = false, poweredDown = false;
+      bool feedbackEnabled = false;
       uint8_t savingMode = 0;
   };
 #else

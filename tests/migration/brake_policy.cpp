@@ -2,185 +2,311 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <initializer_list>
 #include "../../src/telescope/mount/brake/BrakePolicy.h"
 
 struct Rig {
   BrakePolicy policy;
-  BrakePolicy::Feedback f{true, true, false, false, 1, 0, 0};
-  uint32_t now = 0;
-  uint8_t ack = 0;
-  bool level = false, localStopped = true, driveEnabled = true, enableRequested = false;
-  char reply[7]{};
+  BrakePolicy::Feedback feedback{true, true, false, false, 1, 0, 0};
+  bool stopped = true, enabled = true;
+  uint32_t now;
+  char reply[5] = {};
 
-  explicit Rig(bool off = false, bool valid = false) { policy.init(off, valid); }
-
-  void send(char mode, bool resync = false) {
-    policy.exchange(mode, level, resync ? 0 : ack, now, reply);
-    unsigned token = 0;
-    std::sscanf(reply, "%2x", &token);
-    ack = static_cast<uint8_t>(token);
-    level = reply[2] == '1';
+  explicit Rig(bool storedOff = false, bool valid = true, uint32_t start = 0) : now(start) {
+    policy.init(storedOff, valid);
+    feedback.sampledAt = start;
   }
 
-  void step(uint32_t duration, bool save = true) {
-    for (uint32_t i = 0; i < duration; i += 100) {
-      now += 100;
-      if (now % 200 == 0) { ++f.generation; f.sampledAt = now; }
-      policy.poll(now, f, localStopped, false, driveEnabled);
-      enableRequested |= policy.takeEnable();
-      if (save && policy.storageRequest()) policy.storageComplete(policy.storageRequest(), true);
-    }
+  void send(char mode, bool pin) {
+    policy.exchange(mode, pin, now, reply);
+    assert(std::strlen(reply) == 4);
   }
 
-  void autoReady() {
+  void tick(uint32_t elapsed, bool newFrame = true) {
+    now += elapsed;
+    if (newFrame) { ++feedback.generation; feedback.sampledAt = now; }
+    policy.poll(now, feedback, stopped, enabled);
+    assert(policy.motionHeld() != policy.motionAllowed());
+  }
+
+  void ready() {
+    send('A', false);
+    tick(0);
+    assert(policy.takeStop());
+    tick(250);
+    tick(250);
+    send('A', false);
+    assert(reply[0] == '1' && !policy.motionAllowed());
     send('A', true);
-    step(1500);
-    send('A');
-    step(1500);
-    send('A');
-    step(1500);
-    send('A');
-    step(500);
-    assert(policy.motionAllowed());
-    assert(level);
+    tick(250);
+    send('A', true);
+    assert(std::strcmp(reply, "1101") == 0 && policy.motionAllowed());
   }
 };
 
-int main() {
-  // 冷启动驱动不可用时仍可安全保存编译关闭模式
-  Rig off;
-  off.f.valid = false;
-  off.send('X', true);
-  off.step(1500);
-  assert(!off.policy.motionAllowed());
-  off.send('X');
-  off.step(1500);
-  off.send('X');
-  off.step(1500);
-  off.send('X');
-  off.step(500);
-  assert(off.policy.motionAllowed() && off.policy.native() && off.level);
-  Rig reboot(true, true);
-  assert(reboot.policy.native() && reboot.policy.motionAllowed());
+void startup() {
+  Rig r;
+  r.enabled = false;
+  r.send('A', true);
+  assert(std::strcmp(r.reply, "02FF") == 0);
+  r.tick(0);
+  r.tick(249);
+  assert(!r.policy.takeEnable());
+  r.tick(1);
+  assert(r.policy.takeEnable());
+  r.enabled = true;
+  r.tick(1);
+  r.tick(499);
+  r.send('A', true);
+  assert(r.reply[0] == '0' && !r.policy.motionAllowed());
+  r.tick(1);
+  r.send('A', true);
+  assert(r.reply[0] == '1');
+  // 接到首次松闸应答前就已报告的 HIGH 不能算作这次执行确认
+  r.tick(250);
+  assert(!r.policy.motionAllowed());
+  r.send('A', true);
+  r.tick(249);
+  r.send('A', true);
+  assert(!r.policy.motionAllowed());
+  r.tick(1);
+  assert(r.policy.motionAllowed());
 
-  // A 首次确认前不能松闸 健康和输出确认后才允许运动
-  Rig a;
-  a.send('A', true);
-  a.step(1000);
-  assert(!a.level && !a.policy.motionAllowed());
-  a.step(500); a.send('A'); a.step(1500); a.send('A');
-  assert(a.level && !a.policy.motionAllowed());
-  a.step(1500); a.send('A'); a.step(500);
-  assert(a.policy.motionAllowed());
-
-  // 单帧停稳反馈重复轮询不能累计出第二帧或连续健康时间
   Rig one;
-  one.send('A', true); one.step(100); one.send('A');
-  one.f.generation = 1; one.f.sampledAt = one.now;
-  for (uint32_t offset : {0U, 250U, 500U, 750U}) {
-    one.policy.poll(one.f.sampledAt + offset, one.f, true, false, true);
-    assert(!one.policy.storageRequest() && !one.policy.motionAllowed());
+  one.send('A', false);
+  one.tick(0);
+  one.tick(250, false);
+  one.tick(250, false);
+  one.tick(250, false);
+  one.send('A', false);
+  assert(one.reply[0] == '0' && !one.policy.driverShutdownRequired());
+  one.tick(1, false);
+  one.send('A', false);
+  assert(std::strcmp(one.reply, "03FF") == 0 && one.policy.driverShutdownRequired());
+}
+
+void modeChanges() {
+  Rig r;
+  r.ready();
+  r.stopped = r.feedback.standstill = false;
+  r.send('D', true);
+  assert(!r.policy.motionAllowed());
+  r.tick(0);
+  assert(r.policy.takeStop() && !r.policy.faulted());
+  r.tick(500);
+  r.send('D', true);
+  assert(r.reply[0] == '1');
+  r.stopped = r.feedback.standstill = true;
+  r.tick(100);
+  r.tick(249);
+  r.send('D', true);
+  assert(r.reply[0] == '1');
+  r.tick(1);
+  r.send('D', true);
+  assert(r.reply[0] == '0');
+  r.send('D', false);
+  r.tick(250);
+  r.send('D', false);
+  assert(r.reply[1] == '0' && !r.policy.motionAllowed());
+  r.send('H', true);
+  r.tick(0);
+  r.tick(250);
+  r.send('H', true);
+  assert(r.reply[0] == '1' && !r.policy.motionAllowed());
+  r.send('H', true);
+  r.tick(250);
+  r.send('H', true);
+  assert(r.reply[1] == '0' && !r.policy.motionAllowed());
+}
+
+void softFault() {
+  Rig r;
+  r.ready();
+  r.stopped = r.feedback.standstill = false;
+  r.feedback.softFault = true;
+  r.tick(1);
+  r.send('A', true);
+  assert(r.policy.takeStop() && r.policy.motionHeld() && !r.policy.hardStop());
+  assert(r.reply[0] == '1' && r.reply[1] == '2');
+  r.tick(500);
+  r.stopped = r.feedback.standstill = true;
+  r.tick(1);
+  r.tick(249);
+  r.send('A', true);
+  assert(r.reply[0] == '1' && !r.policy.softLockComplete(r.now));
+  r.tick(1);
+  r.send('A', false);
+  assert(r.reply[0] == '0' && r.reply[1] == '3');
+  r.tick(250);
+  assert(!r.policy.softLockComplete(r.now));
+  r.send('A', false);
+  r.tick(249);
+  r.send('A', true);
+  r.tick(1);
+  assert(!r.policy.softLockComplete(r.now));
+  r.send('A', false);
+  r.tick(249);
+  r.send('A', false);
+  assert(!r.policy.softLockComplete(r.now));
+  r.tick(1);
+  assert(r.policy.softLockComplete(r.now) && !r.policy.driverShutdownRequired());
+  r.send('R', false);
+  r.tick(0, false);
+  assert(r.policy.faulted());
+}
+
+void hardFaultAndReset() {
+  Rig r;
+  r.ready();
+  r.stopped = r.feedback.standstill = false;
+  r.feedback.hardFault = true;
+  r.feedback.flags = 0xA8;
+  r.tick(1);
+  r.send('A', true);
+  assert(std::strcmp(r.reply, "03A8") == 0 && r.policy.takeStop());
+  assert(r.policy.motionHeld() && r.policy.hardStop() && r.policy.driverShutdownRequired());
+  r.enabled = false;
+  r.feedback.hardFault = false;
+  r.feedback.flags = 1;
+  r.stopped = r.feedback.standstill = true;
+  r.tick(1);
+  r.tick(500);
+  r.send('R', true);
+  r.tick(0, false);
+  assert(r.policy.faulted());
+  r.send('R', false);
+  r.tick(249);
+  r.send('R', false);
+  r.tick(0, false);
+  assert(r.policy.faulted() && !r.policy.takeEnable());
+  r.tick(1);
+  assert(r.policy.faulted());
+  r.send('R', false);
+  r.tick(0, false);
+  assert(!r.policy.faulted() && r.policy.takeEnable() && r.policy.motionHeld());
+  r.enabled = true;
+  r.tick(1);
+  r.send('R', false);
+  r.tick(500);
+  r.send('R', false);
+  assert(r.reply[0] == '1' && r.reply[1] == '0');
+  r.send('R', true);
+  r.tick(250);
+  r.send('R', true);
+  assert(std::strcmp(r.reply, "1101") == 0 && r.policy.motionAllowed() && !r.policy.takeStop());
+}
+
+void linkLoss() {
+  Rig r(false, true, UINT32_MAX - 850);
+  r.ready();
+  for (int i = 0; i < 3; ++i) {
+    r.tick(700);
+    r.send('A', true);
+    assert(r.policy.motionAllowed());
   }
+  for (int i = 0; i < 4; ++i) r.tick(700);
+  r.tick(199);
+  assert(r.policy.motionAllowed());
+  r.tick(1);
+  assert(r.policy.motionHeld() && r.policy.takeStop() && !r.policy.driverShutdownRequired());
+  r.send('A', true);
+  assert(r.reply[0] == '0' && r.reply[1] == '4');
+  r.send('A', false);
+  r.tick(500);
+  assert(r.policy.faulted() && !r.policy.motionAllowed());
+  r.feedback.hardFault = true;
+  r.tick(1);
+  r.send('A', false);
+  assert(r.reply[1] == '3' && r.policy.driverShutdownRequired());
 
-  // 驱动关闭时先请求使能 重新积累健康反馈后才能松闸
-  Rig drive;
-  drive.driveEnabled = false;
-  drive.send('A', true); drive.step(1500); drive.send('A'); drive.step(1500); drive.send('A');
-  assert(drive.enableRequested && !drive.level && !drive.policy.motionAllowed());
-  drive.driveEnabled = true;
-  drive.step(200);
-  // 即使停稳已确认 同一帧也不能单凭经过 500 毫秒完成健康确认
-  drive.now += 500;
-  drive.policy.poll(drive.now, drive.f, true, false, true);
-  drive.send('A');
-  assert(!drive.level);
-  drive.step(600); drive.send('A');
-  assert(drive.level && !drive.policy.motionAllowed());
-  drive.step(1500); drive.send('A'); drive.step(500);
-  assert(drive.policy.motionAllowed());
+  Rig late;
+  late.ready();
+  late.now += 3000;
+  late.send('A', true);
+  assert(late.reply[0] == '1' && late.reply[1] == '2' && !late.policy.motionAllowed());
+  late.tick(0);
+  late.send('A', true);
+  assert(late.reply[0] == '0' && late.reply[1] == '4' && late.policy.takeStop());
 
-  // 未收到应答时不推进令牌和租约
-  char previous[7]; std::strcpy(previous, a.reply);
-  uint32_t anchor = 0;
-  assert(a.policy.takeAck(anchor));
-  a.step(300);
-  a.send('A', true);
-  assert(std::strcmp(previous, a.reply) == 0);
-  assert(!a.policy.takeAck(anchor));
+  Rig restarted;
+  restarted.ready();
+  restarted.send('A', false);
+  assert(restarted.reply[0] == '0' && !restarted.policy.motionAllowed());
+  restarted.tick(1);
+  restarted.send('A', true);
+  assert(restarted.reply[0] == '0' && restarted.reply[1] == '4' && !restarted.policy.driverShutdownRequired());
+}
 
-  // 关闭保护先停机 两次新鲜 ST 后才下达锁定
-  a.localStopped = false; a.f.standstill = false;
-  a.send('D'); a.step(1000);
-  assert(!a.policy.motionAllowed());
-  a.send('D');
-  assert(a.level);
-  a.localStopped = true; a.f.standstill = true;
-  a.step(500); a.send('D');
-  assert(!a.level);
-  a.step(1500); a.send('D'); a.step(500);
-  assert(!a.policy.motionAllowed() && !a.level);
+void persistence() {
+  Rig cold(false, false);
+  cold.feedback.valid = false;
+  cold.send('X', true);
+  cold.tick(0);
+  cold.send('X', true);
+  cold.tick(250);
+  assert(!cold.policy.storageRequest() && cold.policy.motionHeld());
+  cold.send('X', true);
+  cold.tick(249);
+  assert(!cold.policy.storageRequest());
+  cold.tick(1);
+  assert(cold.policy.storageRequest() == 2 && !cold.policy.native());
+  cold.tick(500);
+  cold.send('X', true);
+  assert(cold.reply[1] != '5');
+  cold.policy.storageComplete(2, true);
+  cold.tick(0);
+  cold.send('X', true);
+  assert(std::strcmp(cold.reply, "15FF") == 0 && !cold.policy.storageRequest());
 
-  // 持续预警不能阻止停稳判定 但恢复需要重新确认
-  Rig soft; soft.autoReady();
-  soft.localStopped = false; soft.f.standstill = false; soft.f.softFault = true;
-  soft.step(100); soft.send('A');
-  assert(soft.level && !soft.policy.motionAllowed());
-  soft.localStopped = true; soft.f.standstill = true;
-  soft.step(500); soft.send('A');
-  assert(!soft.level);
-  soft.step(1500); soft.send('A'); soft.step(500);
-  assert(soft.policy.softLockComplete(soft.now));
-  assert(!soft.policy.motionAllowed());
-  soft.send('R'); soft.step(500);
-  assert(!soft.policy.motionAllowed() && !soft.level);
+  Rig reboot(true, true);
+  reboot.tick(60000);
+  assert(reboot.policy.native() && reboot.policy.motionAllowed());
+  Rig unknown(true, false);
+  assert(!unknown.policy.native() && unknown.policy.motionHeld());
 
-  // 单向断链按被确认帧发送时刻失效 重连不能直接恢复运动
-  Rig link; link.autoReady();
-  uint32_t confirmed = 0;
-  assert(link.policy.takeAck(confirmed));
-  link.step(4000);
-  assert(!link.policy.motionAllowed() && !link.policy.driverShutdownRequired());
-  link.step(7000);
-  link.send('A', true);
-  assert(link.reply[2] == '0' && link.reply[3] == '4');
-  link.step(500); link.send('A'); link.step(500);
-  link.send('R'); link.step(500);
-  link.send('A'); link.step(1500); link.send('A'); link.step(1500);
-  link.send('A'); link.step(500);
-  assert(link.policy.motionAllowed());
+  Rig active;
+  active.ready();
+  active.stopped = active.feedback.standstill = false;
+  active.send('X', true);
+  active.tick(0);
+  active.tick(751, false);
+  active.send('X', true);
+  active.tick(500, false);
+  assert(active.policy.driverShutdownRequired() && !active.policy.storageRequest() && !active.policy.native());
+  active.stopped = active.feedback.standstill = true;
+  active.tick(1);
+  active.tick(250);
+  active.send('X', true);
+  active.send('X', true);
+  active.tick(250);
+  assert(active.policy.storageRequest() == 2);
+  active.policy.storageComplete(2, false);
+  active.send('X', true);
+  assert(active.reply[1] != '5' && !active.policy.native());
 
-  // 硬故障立即请求锁定并阻止动作
-  Rig hard; hard.autoReady();
-  hard.localStopped = false; hard.f.standstill = false; hard.f.hardFault = true;
-  hard.step(100); hard.send('A', true);
-  assert(!hard.level && !hard.policy.motionAllowed() && hard.policy.driverShutdownRequired());
+  // 从原生模式重新启用时 必须先保存保护模式 并重新取得健康和引脚确认
+  reboot.send('A', true);
+  assert(!reboot.policy.motionAllowed());
+  reboot.tick(0);
+  reboot.tick(250);
+  assert(reboot.policy.storageRequest() == 1);
+  reboot.tick(250);
+  assert(reboot.policy.motionHeld());
+  reboot.policy.storageComplete(1, true);
+  reboot.tick(1);
+  reboot.send('A', true);
+  reboot.tick(250);
+  assert(reboot.policy.motionHeld());
+  reboot.send('A', true);
+  reboot.tick(250);
+  assert(reboot.policy.motionAllowed() && !reboot.policy.native() && !reboot.policy.storageRequest());
+}
 
-  // 读失败保留同一代快照 750 毫秒仍可用 超过后必须跳闸
-  Rig recovered; recovered.autoReady(); recovered.send('A');
-  recovered.now = recovered.f.sampledAt + 500;
-  recovered.policy.poll(recovered.now, recovered.f, true, false, true);
-  recovered.step(600);
-  assert(recovered.policy.motionAllowed() && !recovered.policy.driverShutdownRequired());
-
-  Rig age; age.autoReady(); age.send('A');
-  const uint32_t sampled = age.f.sampledAt;
-  for (uint32_t offset : {250U, 500U, 750U, 751U}) {
-    age.policy.poll(sampled + offset, age.f, true, false, true);
-    assert(age.policy.driverShutdownRequired() == (offset > 750));
-    assert(age.policy.motionAllowed() == (offset <= 750));
-  }
-
-  // 曾经运动后不能因反馈超龄就把超时当作停稳切换 OFF
-  Rig invalid; invalid.autoReady();
-  invalid.localStopped = false; invalid.f.standstill = false;
-  assert(!invalid.policy.driverShutdownRequired());
-  invalid.send('X');
-  invalid.now = invalid.f.sampledAt + 751;
-  invalid.policy.poll(invalid.now, invalid.f, false, false, true);
-  assert(invalid.policy.driverShutdownRequired());
-  invalid.step(1400); invalid.send('X'); invalid.step(1000);
-  assert(!invalid.policy.native() && !invalid.policy.motionAllowed());
-
+int main() {
+  startup();
+  modeChanges();
+  softFault();
+  hardFaultAndReset();
+  linkLoss();
+  persistence();
   std::puts("brake policy: PASS");
 }

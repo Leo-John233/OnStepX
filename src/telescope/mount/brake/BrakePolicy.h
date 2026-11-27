@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-// 纯状态机只使用传入快照 不访问串口和硬件
+// 串口只交换模式、电平和缓存 应用层定期提交驱动及运动状态
 class BrakePolicy {
   public:
     struct Feedback {
@@ -12,202 +12,215 @@ class BrakePolicy {
     };
 
     void init(bool storedOff, bool storedValid) {
-      saved = storedOff ? 2 : (storedValid ? 1 : 0);
-      mode = requested = storedOff ? 'X' : '?';
-      state = storedOff ? 5 : 0;
-      target = storedOff;
-      coldGuarded = !storedOff;
+      saved = storedValid ? (storedOff ? savedOff : savedOn) : 0;
+      if (saved == savedOff) enterNative();
     }
 
-    // 未确认的应答保持不变 00 只建立同步 不续期
-    void exchange(char command, bool level, uint8_t ack, uint32_t now, char* reply) {
-      if (ack == 0) {
-        if (wireValid && age(now, sentAt) >= leaseMs) {
-          if (!native() && linkSeen) latch(4, true);
-          makeReply(now);
-        }
-        synced = true;
-        if (command != 'R') request(command);
-        if (!wireValid) makeReply(now);
-      } else if (synced && wireValid && ack == token && age(now, sentAt) < leaseMs) {
-        lastAck = sentAt;
-        linkSeen = true;
-        ackPending = true;
-        if (level == wireTarget) {
-          if (!outputConfirmed || outputLevel != level) outputSince = now;
-          outputLevel = level;
-          outputConfirmed = true;
-        } else {
-          outputConfirmed = false;
-          if (state == 1) latch(3, true);
-        }
-        if (command == 'R') resetPending = true;
-        else request(command);
-        confirmedMode = true;
-        token = token == 255 ? 1 : token + 1;
-        makeReply(now);
+    void exchange(char command, bool level, uint32_t now, char* reply) {
+      // 两次轮询之间也可能断链后重连 先记下已发生的超时再刷新时钟
+      if (!native() && linkSeen && now - lastLinkMs >= linkMs) {
+        linkFaultPending = true;
+        clearConfirmation();
       }
-      if (wireUnsent) { sentAt = now; wireUnsent = false; }
-      if (!wireValid) {
-        reply[0] = '0'; reply[1] = '0'; reply[2] = '0';
-        reply[3] = '0'; reply[4] = 'F'; reply[5] = 'F'; reply[6] = 0;
-        return;
+      if (state == Ready && !level) linkFaultPending = true;
+      linkSeen = true;
+      lastLinkMs = now;
+      if (command == 'R') {
+        if (faulted()) resetPending = true;
+      } else if (command != mode) {
+        mode = command;
+        modeChanged = true;
+        resetPending = false;
       }
-      reply[0] = hex(token >> 4); reply[1] = hex(token & 15);
-      reply[2] = wireTarget ? '1' : '0'; reply[3] = '0' + wireState;
-      reply[4] = hex(wireFlags >> 4); reply[5] = hex(wireFlags & 15); reply[6] = 0;
+
+      // 本次请求中的 P 只可能对应此前已下发的目标
+      if (targetSent && level == target) {
+        if (!levelConfirmed) levelSince = now;
+        levelConfirmed = true;
+      } else levelConfirmed = false;
+
+      // 超时后轮询尚未停步时维持已松的闸 意外报告低电平时也不再松闸
+      const bool replyTarget = target && (!linkFaultPending || level);
+      State replyState = modeChanged && !faulted() ? Stopping : state;
+      if (linkFaultPending && state != Faulted && state != Offline) replyState = Stopping;
+      reply[0] = replyTarget ? '1' : '0';
+      reply[1] = '0' + replyState;
+      reply[2] = hex(flags >> 4);
+      reply[3] = hex(flags & 15);
+      reply[4] = 0;
+      targetSent = replyTarget == target;
     }
 
-    void poll(uint32_t now, const Feedback& f, bool localStopped, bool leaseTripped, bool driveEnabled) {
-      const bool fresh = f.valid && age(now, f.sampledAt) <= feedbackMs;
-      flags = fresh ? f.flags : 0xFF;
-      if (fresh) feedbackSeen = true;
-      if (f.generation != lastGeneration) {
-        lastGeneration = f.generation;
-        if (fresh && f.standstill && localStopped) {
-          if (!stopSeen) { stopSeen = true; stopSince = f.sampledAt; }
-          else if (age(f.sampledAt, stopSince) >= stopMs) stopped = true;
-        } else clearStopped();
-        if (fresh && !f.hardFault && !f.softFault) {
-          if (!healthySeen) { healthySeen = true; healthySince = f.sampledAt; }
-          else if (age(f.sampledAt, healthySince) >= healthyMs) healthy = true;
-        } else clearHealthy();
-      }
-      if (!fresh || !f.standstill || !localStopped) clearStopped();
-      if (!fresh || f.hardFault || f.softFault) clearHealthy();
-
-      if (requested != mode) {
-        mode = requested;
-        if (!(mode == 'X' && saved == 2)) {
-          state = 2;
-          stopPending = true;
-          clearStopped();
-          outputConfirmed = false;
-        }
+    void poll(uint32_t now, const Feedback& f, bool localStopped, bool driveEnabled) {
+      if (native()) return;
+      if (modeChanged) {
+        modeChanged = false;
+        stopPending = true;
+        state = Stopping;
+        clearStopped();
+        clearConfirmation();
       }
 
-      if (!native()) {
-        if (leaseTripped || (linkSeen && age(now, lastAck) >= leaseMs)) latch(4, true);
-        if ((fresh && f.hardFault) || (feedbackSeen && !fresh)) {
-          driveTrip = true;
-          latch(3, true);
-        }
-        else if (fresh && f.softFault) latch(3, false);
-      }
+      const bool fresh = f.valid && now - f.sampledAt <= feedbackMs;
+      updateFeedback(f, fresh, localStopped);
+      const bool online = linkSeen && now - lastLinkMs < linkMs;
+      if (linkFaultPending || (linkSeen && !online)) latch(LinkLoss);
+      linkFaultPending = false;
+      if (!online) clearConfirmation();
+      if ((fresh && f.hardFault) || (feedbackSeen && !fresh)) latch(Driver);
+      else if (fresh && f.softFault) latch(Warning);
 
       if (resetPending) {
         resetPending = false;
-        if (fault && healthy && stopped && outputConfirmed && !outputLevel &&
-            age(now, outputSince) >= stopMs) {
-          fault = 0; hard = false; driveTrip = false;
-          mode = requested = 'A';
-          state = 2; target = false;
-          outputConfirmed = false;
+        if (faulted() && online && healthy && stopped && !target && confirmed(now)) {
+          fault = None;
+          mode = 'A';
+          state = Stopping;
+          clearConfirmation();
+          clearHealthy();
         }
       }
 
-      // 冷启动时步进许可从未开启 可在无 SPI 反馈下确认未运动
-      const bool stoppedForOff = stopped || (coldGuarded && localStopped);
-      if (mode == 'X' && confirmedMode && stoppedForOff) {
-        target = true;
-        if (saved != 2) { saveRequest = 2; state = 2; return; }
-        if (outputConfirmed && outputLevel && age(now, outputSince) >= stopMs) {
-          fault = 0; hard = false; driveTrip = false; state = 5;
+      // 冷启动从未放开轴层运动时 本地停稳也可用于同步编译关闭模式
+      if (mode == 'X' && online && (stopped || (coldGuarded && localStopped))) {
+        setTarget(true);
+        state = Stopping;
+        if (confirmed(now)) {
+          if (saved != savedOff) requestSave(savedOff);
+          else enterNative();
         }
         return;
       }
 
-      if (fault) {
-        if (hard || stopped) target = false;
-        if (mode == 'H' && stopped) target = true;
-        state = (!hard && !stopped) ? 2 : fault;
-        if (wireValid && wireTarget && !target) forceLockReply();
+      if (faulted()) {
+        if (hardStop()) {
+          setTarget(false);
+          state = fault == LinkLoss ? Offline : Faulted;
+        } else if (stopped && state != Faulted) {
+          setTarget(false);
+          clearConfirmation();
+          state = Faulted;
+        }
         return;
       }
-      if (mode == 'X' && saved == 2) { target = true; state = 5; return; }
-      if (mode == '?') { target = false; state = 0; return; }
-
-      if (state == 2) {
-        if (!stopped || !confirmedMode) return;
-        if (mode == 'X') return;
-        if (saved != 1) { saveRequest = 1; return; }
-        if (mode == 'A' && !driveEnabled) { enablePending = true; clearHealthy(); return; }
-        if (mode == 'A' && !healthy) return;
-        const bool nextTarget = mode != 'D';
-        if (target != nextTarget) { target = nextTarget; outputConfirmed = false; }
+      if (mode == '?' || mode == 'X') return;
+      if (mode == 'A' && !driveEnabled && state != Ready) {
+        clearHealthy();
+        if (state == Waiting) { setTarget(false); state = Stopping; }
+      }
+      if (state == Stopping && stopped) {
+        if (saved != savedOn) { requestSave(savedOn); return; }
         if (mode == 'A') {
-          state = 0;
-        } else if (outputConfirmed && outputLevel == target && age(now, outputSince) >= stopMs) {
-          state = 0;
+          if (!driveEnabled) { enablePending = true; clearHealthy(); return; }
+          if (!healthy) return;
+          setTarget(true);
+          clearConfirmation();
+          state = Waiting;
+        } else {
+          setTarget(mode == 'H');
+          if (confirmed(now)) state = Waiting;
         }
       }
-      if (mode == 'A' && state == 0 && healthy && confirmedMode && linkSeen &&
-          outputConfirmed && outputLevel && age(now, outputSince) >= stopMs) {
-        state = 1;
+      if (mode == 'A' && state == Waiting && driveEnabled && healthy && stopped && online && confirmed(now)) {
+        state = Ready;
         coldGuarded = false;
       }
     }
 
-    bool motionAllowed() const { return native() || (state == 1 && requested == 'A' && !fault); }
-    bool native() const { return mode == 'X' && requested == 'X' && saved == 2 && state == 5; }
-    bool stopping() const { return state == 2; }
-    bool hardStop() const { return fault && hard; }
-    bool driverShutdownRequired() const { return driveTrip; }
-    bool faulted() const { return fault != 0; }
+    bool motionAllowed() const { return native() || (state == Ready && !modeChanged && !linkFaultPending); }
+    bool native() const { return state == Native && !modeChanged; }
+    bool motionHeld() const { return !motionAllowed(); }
+    bool hardStop() const { return fault != None && fault != Warning; }
+    bool driverShutdownRequired() const { return fault == Driver; }
+    bool faulted() const { return fault != None; }
     bool softLockComplete(uint32_t now) const {
-      return fault && !hard && !target && outputConfirmed && !outputLevel && age(now, outputSince) >= stopMs;
+      return fault == Warning && state == Faulted && !target && confirmed(now);
     }
     bool takeStop() { bool result = stopPending; stopPending = false; return result; }
     bool takeEnable() { bool result = enablePending; enablePending = false; return result; }
-    bool takeAck(uint32_t& sent) { if (!ackPending) return false; sent = lastAck; ackPending = false; return true; }
-    uint32_t leaseAnchor() const { return lastAck; }
     uint8_t storageRequest() const { return saveRequest; }
     void storageComplete(uint8_t value, bool ok) {
+      if (value != saveRequest) return;
       saveRequest = 0;
-      if (ok) saved = value; else latch(3, true);
+      if (ok) saved = value;
+      else { latch(Storage); clearConfirmation(); }
     }
-    void leaseFailure() { latch(4, true); }
+    void supervisionFailed() { latch(LinkLoss); }
 
   private:
-    static constexpr uint32_t leaseMs = 4000, feedbackMs = 750, stopMs = 250, healthyMs = 500;
-    static uint32_t age(uint32_t now, uint32_t then) { return now - then; }
+    enum State : uint8_t { Waiting, Ready, Stopping, Faulted, Offline, Native };
+    // 故障可升级 硬驱动故障始终优先于链路故障
+    enum Fault : uint8_t { None, Warning, LinkLoss, Storage, Driver };
+    static constexpr uint8_t savedOn = 1, savedOff = 2;
+    static constexpr uint32_t linkMs = 3000, feedbackMs = 750, stopMs = 250, healthyMs = 500;
+
     static char hex(uint8_t n) { return n < 10 ? '0' + n : 'A' + n - 10; }
-    void request(char value) {
-      if (value != 'A' && value != 'D' && value != 'H' && value != 'X') return;
-      if (requested != value) { requested = value; confirmedMode = false; }
+    bool confirmed(uint32_t now) const { return levelConfirmed && now - levelSince >= stopMs; }
+    void clearConfirmation() { targetSent = false; levelConfirmed = false; }
+    void setTarget(bool level) {
+      if (target != level) { target = level; clearConfirmation(); }
     }
     void clearStopped() { stopSeen = false; stopped = false; }
     void clearHealthy() { healthySeen = false; healthy = false; }
-    void latch(uint8_t reason, bool immediate) {
-      if (!fault) { fault = reason; stopPending = true; clearStopped(); }
-      if (immediate && !hard) { hard = true; stopPending = true; }
-      if (hard) { target = false; state = fault; }
-    }
-    void forceLockReply() {
-      // 故障时先覆盖旧的松闸应答 不在后台伪造发送时间
-      wireTarget = false; wireState = state; wireFlags = flags;
-      wireUnsent = true;
-    }
-    void makeReply(uint32_t now) {
-      wireTarget = target;
-      wireState = requested == mode ? state : 2;
-      wireFlags = flags;
-      sentAt = now;
-      wireValid = true; wireUnsent = false;
+    void requestSave(uint8_t value) { if (!saveRequest) saveRequest = value; }
+
+    void updateFeedback(const Feedback& f, bool fresh, bool localStopped) {
+      flags = fresh ? f.flags : 0xFF;
+      const bool newFrame = fresh && (!feedbackSeen || f.generation != lastGeneration);
+      if (!fresh || !f.standstill || !localStopped) clearStopped();
+      if (!fresh || f.hardFault || f.softFault) clearHealthy();
+      if (!newFrame) return;
+      if (feedbackSeen && f.sampledAt - lastSampleMs > feedbackMs) {
+        clearStopped();
+        clearHealthy();
+      }
+      feedbackSeen = true;
+      lastGeneration = f.generation;
+      lastSampleMs = f.sampledAt;
+      if (f.standstill && localStopped) {
+        if (!stopSeen) { stopSeen = true; stopSince = f.sampledAt; }
+        else if (f.sampledAt - stopSince >= stopMs) stopped = true;
+      }
+      if (!f.hardFault && !f.softFault) {
+        if (!healthySeen) { healthySeen = true; healthySince = f.sampledAt; }
+        else if (f.sampledAt - healthySince >= healthyMs) healthy = true;
+      }
     }
 
-    char mode = '?', requested = '?';
-    uint8_t saved = 0, saveRequest = 0, state = 0, fault = 0, flags = 0xFF;
-    bool target = false, stopPending = false, enablePending = false, confirmedMode = false, hard = false;
-    bool driveTrip = false;
-    bool coldGuarded = false, feedbackSeen = false, stopSeen = false, stopped = false;
-    bool healthySeen = false, healthy = false;
-    uint32_t stopSince = 0, healthySince = 0, lastGeneration = 0;
-    bool outputConfirmed = false, outputLevel = false;
-    uint32_t outputSince = 0;
-    bool synced = false, wireValid = false, wireUnsent = false, wireTarget = false;
-    uint8_t token = 1, wireState = 0, wireFlags = 0xFF;
-    uint32_t sentAt = 0;
-    bool linkSeen = false, ackPending = false, resetPending = false;
-    uint32_t lastAck = 0;
+    void latch(Fault cause) {
+      if (cause <= fault) return;
+      fault = cause;
+      stopPending = true;
+      resetPending = false;
+      clearStopped();
+      clearConfirmation();
+      if (hardStop()) {
+        setTarget(false);
+        state = cause == LinkLoss ? Offline : Faulted;
+      } else state = Stopping;
+    }
+
+    void enterNative() {
+      mode = 'X';
+      state = Native;
+      fault = None;
+      coldGuarded = false;
+      target = true;
+      clearConfirmation();
+      feedbackSeen = false;
+      clearStopped();
+      clearHealthy();
+      flags = 0xFF;
+    }
+
+    char mode = '?';
+    State state = Waiting;
+    Fault fault = None;
+    uint8_t saved = 0, saveRequest = 0, flags = 0xFF;
+    bool modeChanged = false, coldGuarded = true;
+    bool stopPending = false, enablePending = false, resetPending = false;
+    bool target = false, targetSent = false, levelConfirmed = false;
+    bool linkSeen = false, linkFaultPending = false;
+    bool feedbackSeen = false, stopSeen = false, stopped = false, healthySeen = false, healthy = false;
+    uint32_t lastLinkMs = 0, levelSince = 0, lastGeneration = 0, lastSampleMs = 0, stopSince = 0, healthySince = 0;
 };
