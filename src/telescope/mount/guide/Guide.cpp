@@ -46,6 +46,7 @@ void Guide::init() {
 // start guide at a given direction and rate on Axis1
 CommandError Guide::startAxis1(GuideAction guideAction, GuideRateSelect rateSelect, unsigned long guideTimeLimit, bool pulseGuide) {
   if (guideAction == GA_NONE) return CE_NONE;
+  if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
   if (state == GU_HOME_GUIDE || state == GU_HOME_GUIDE_ABORT) return CE_NONE;
   if (pulseGuide && (!limits.isEnabled() || !axis1.physicalLimitReady() || !axis2.physicalLimitReady())) return CE_SLEW_ERR_OUTSIDE_LIMITS;
 
@@ -104,6 +105,7 @@ void Guide::stopAxis1(GuideAction stopDirection, bool abort) {
 // start guide at a given direction and rate on Axis2
 CommandError Guide::startAxis2(GuideAction guideAction, GuideRateSelect rateSelect, unsigned long guideTimeLimit, bool pulseGuide) {
   if (guideAction == GA_NONE) return CE_NONE;
+  if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
   if (state == GU_HOME_GUIDE || state == GU_HOME_GUIDE_ABORT) return CE_NONE;
   if (pulseGuide && (!limits.isEnabled() || !axis1.physicalLimitReady() || !axis2.physicalLimitReady())) return CE_SLEW_ERR_OUTSIDE_LIMITS;
 
@@ -165,6 +167,7 @@ void Guide::stopAxis2(GuideAction stopDirection, bool abort) {
 // start spiral guide at the specified rate (spiral size is porportional to rate)
 CommandError Guide::startSpiral(GuideRateSelect rateSelect, unsigned long guideTimeLimit) {
   if (state == GU_SPIRAL_GUIDE) { stop(); return CE_NONE; }
+  if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
   if (guideActionAxis1 != GA_NONE || guideActionAxis2 != GA_NONE) return CE_SLEW_IN_MOTION;
   if (!limits.isEnabled()) return CE_SLEW_ERR_OUTSIDE_LIMITS;
   CommandError e = validate(0, GA_SPIRAL); if (e != CE_NONE) return e;
@@ -202,6 +205,7 @@ float Guide::homeRate(uint8_t selection, uint8_t axis) {
 CommandError Guide::startHome() {
   #if GOTO_FEATURE == ON
     if (state == GU_HOME_GUIDE) { abort(); return CE_NONE; }
+    if (!brake.motionAllowed()) return CE_SLEW_ERR_IN_STANDBY;
     if (guideActionAxis1 != GA_NONE || guideActionAxis2 != GA_NONE) return CE_SLEW_IN_MOTION;
     CommandError e = validate(0, GA_HOME); if (e != CE_NONE) return e;
 

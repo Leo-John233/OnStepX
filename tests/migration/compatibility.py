@@ -123,7 +123,11 @@ struct Guide{int state=GU_NONE,pierSide=0,guideActionAxis1=0,guideActionAxis2=0;
     run(cxx, 'independent_escape', prefix + body + r"""
 int main(){
  Guide g;
- brake.allowed=false;assert(g.startAxis1(GA_REVERSE,0,1000,false)==CE_SLEW_ERR_IN_STANDBY&&axis1.slews==0);brake.allowed=true;
+ brake.allowed=false;
+ assert(g.startAxis1(GA_REVERSE,0,1000,false)==CE_SLEW_ERR_IN_STANDBY&&axis1.slews==0);
+ assert(g.startAxis1(GA_REVERSE,0,1000,true)==CE_SLEW_ERR_IN_STANDBY&&axis1.slews==0);
+ assert(g.startAxis2(GA_REVERSE,0,1000,true)==CE_SLEW_ERR_IN_STANDBY&&axis2.slews==0);
+ brake.allowed=true;
  assert(g.startAxis1(GA_REVERSE,0,1000,false)==CE_NONE&&axis1.slews==1&&g.state==GU_GUIDE);
  assert(g.startAxis1(GA_FORWARD,0,1000,false)==CE_SLEW_ERR_OUTSIDE_LIMITS);
  assert(g.startAxis1(GA_REVERSE,0,1000,true)==CE_SLEW_ERR_OUTSIDE_LIMITS);
