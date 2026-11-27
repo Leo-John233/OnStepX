@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build' / 'migration-checks'
@@ -402,9 +403,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--cxx', default='g++')
     args = parser.parse_args()
-    brake_exe = OUT / 'brake_policy.exe'
-    subprocess.run([args.cxx, '-std=c++11', str(ROOT / 'tests/migration/brake_policy.cpp'), '-o', str(brake_exe)], check=True)
-    subprocess.run([str(brake_exe)], check=True)
+    for name in ('brake_policy', 'brake_lease'):
+        brake_exe = OUT / (name + '.exe')
+        subprocess.run([args.cxx, '-std=c++11', str(ROOT / ('tests/migration/' + name + '.cpp')), '-o', str(brake_exe)], check=True)
+        subprocess.run([str(brake_exe)], check=True)
+        if name == 'brake_lease': print('brake_lease: PASS', flush=True)
+    subprocess.run([sys.executable, '-B', str(ROOT / 'tests/migration/brake_steps.py'), '--cxx', args.cxx], check=True)
+    from brake_feedback import check as check_brake_feedback
+    check_brake_feedback(args.cxx)
     authority(args.cxx)
     rates(args.cxx)
     physical_limits(args.cxx)

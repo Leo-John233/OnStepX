@@ -126,7 +126,7 @@ int main() {
   uint32_t confirmed = 0;
   assert(link.policy.takeAck(confirmed));
   link.step(4000);
-  assert(!link.policy.motionAllowed());
+  assert(!link.policy.motionAllowed() && !link.policy.driverShutdownRequired());
   link.step(7000);
   link.send('A', true);
   assert(link.reply[2] == '0' && link.reply[3] == '4');
@@ -140,13 +140,16 @@ int main() {
   Rig hard; hard.autoReady();
   hard.localStopped = false; hard.f.standstill = false; hard.f.hardFault = true;
   hard.step(100); hard.send('A', true);
-  assert(!hard.level && !hard.policy.motionAllowed());
+  assert(!hard.level && !hard.policy.motionAllowed() && hard.policy.driverShutdownRequired());
 
   // 曾经运动后不能因反馈失效就把超时当作停稳切换 OFF
   Rig invalid; invalid.autoReady();
   invalid.localStopped = false; invalid.f.standstill = false;
+  assert(!invalid.policy.driverShutdownRequired());
   invalid.send('X'); invalid.f.valid = false;
-  invalid.step(1500); invalid.send('X'); invalid.step(1000);
+  invalid.step(100);
+  assert(invalid.policy.driverShutdownRequired());
+  invalid.step(1400); invalid.send('X'); invalid.step(1000);
   assert(!invalid.policy.native() && !invalid.policy.motionAllowed());
 
   std::puts("brake policy: PASS");
