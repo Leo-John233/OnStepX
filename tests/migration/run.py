@@ -411,6 +411,8 @@ if __name__ == '__main__':
     subprocess.run([sys.executable, '-B', str(ROOT / 'tests/migration/brake_steps.py'), '--cxx', args.cxx], check=True)
     from brake_feedback import check as check_brake_feedback
     check_brake_feedback(args.cxx)
+    from tmc_uart_crc import check as check_tmc_uart_crc
+    check_tmc_uart_crc(args.cxx)
     authority(args.cxx)
     rates(args.cxx)
     physical_limits(args.cxx)

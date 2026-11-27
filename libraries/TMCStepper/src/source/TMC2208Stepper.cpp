@@ -202,7 +202,15 @@ void TMC2208Stepper::write(uint8_t addr, uint32_t regVal) {
 }
 
 uint64_t TMC2208Stepper::_sendDatagram(uint8_t datagram[], const uint8_t len, uint16_t timeout) {
-	while (available() > 0) serial_read(); // Flush
+	// 清空残留时限制读取次数，持续噪声不能阻塞控制循环
+	auto drain = [this]() {
+		for (uint8_t count = 0; count < 64; ++count) {
+			if (available() <= 0) return true;
+			if (serial_read() < 0) return false;
+		}
+		return available() <= 0;
+	};
+	if (!drain()) return 0;
 
 	#if defined(ARDUINO_ARCH_AVR)
 		if (RXTX_pin > 0) {
@@ -273,7 +281,7 @@ uint64_t TMC2208Stepper::_sendDatagram(uint8_t datagram[], const uint8_t len, ui
 		}
 	#endif
 
-	while (available() > 0) serial_read(); // Flush
+	drain();
 
 	return out;
 }
@@ -304,7 +312,7 @@ uint32_t TMC2208Stepper::read(uint8_t addr) {
 			static_cast<uint8_t>(out>> 0)
 		};
 		uint8_t crc = calcCRC(out_datagram, 7);
-		if ((crc != static_cast<uint8_t>(out)) || crc == 0 ) {
+		if (out == 0 || crc != static_cast<uint8_t>(out)) {
 			CRCerror = true;
 			out = 0;
 		} else {
