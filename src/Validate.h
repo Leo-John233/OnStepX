@@ -392,12 +392,9 @@
   #error "HOME_SLOW_RATE must be OFF or 1 through HOME_FAST_RATE"
 #endif
 
-// 回零恢复策略与开机电机保持
+// 回零恢复策略
 #if (HOME_REQUIRED_ON_BOOT != ON && HOME_REQUIRED_ON_BOOT != OFF) || (HOME_REQUIRED_AFTER_LIMIT != ON && HOME_REQUIRED_AFTER_LIMIT != OFF)
   #error "HOME_REQUIRED_ON_BOOT and HOME_REQUIRED_AFTER_LIMIT must be ON or OFF"
-#endif
-#if MOTOR_HOLD_ON_BOOT != ON && MOTOR_HOLD_ON_BOOT != OFF
-  #error "MOTOR_HOLD_ON_BOOT must be ON or OFF"
 #endif
 
 #if ALIGN_MAX_STARS != AUTO && (ALIGN_MAX_STARS < 1 && ALIGN_MAX_STARS > 9)

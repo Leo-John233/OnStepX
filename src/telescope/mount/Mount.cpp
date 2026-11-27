@@ -222,11 +222,6 @@ void Mount::begin() {
     startupAuthority.requireHome(!home.hasSense && startupAuthority.trusted(), park.state == PS_PARKED);
   #endif
 
-  // 开机保持独立于回零授权 使用驱动器已有静止电流策略
-  #if MOTOR_HOLD_ON_BOOT == ON
-    enable(true);
-  #endif
-
   VF("MSG: Mount, start tracking monitor task (rate 1000ms priority 6)... ");
   if (tasks.add(1000, 0, true, 6, mountWrapper, "MtTrack")) { VLF("success"); } else { VLF("FAILED!"); }
 
@@ -285,6 +280,7 @@ void Mount::autostartPostponed() {
   if (!telescope.ready) return;
 
   // stop this task if already completed
+  static bool autostartComplete = false;
   if (autostartComplete) {
     tasks.setDurationComplete(tasks.getHandleByName("MtAuto"));
     return;
@@ -295,7 +291,7 @@ void Mount::autostartPostponed() {
   if (!autoTrackDone && TRACK_AUTOSTART == ON && transform.isEquatorial() && park.state != PS_PARKED && !home.settings.automaticAtBoot) {
     VLF("MSG: Mount, autostart tracking");
     tracking(true);
-    finishAutostart();
+    autostartComplete = true;
     return;
   }
 
@@ -313,7 +309,7 @@ void Mount::autostartPostponed() {
       CommandError e = park.restore(TRACK_AUTOSTART == ON && !startupAuthority.needsHome());
       if (e != CE_NONE) {
         DF("WRN: Mount, autostart park restore failed with code "); DL(e);
-        finishAutostart();
+        autostartComplete = true;
         return;
       }
     #endif
@@ -328,7 +324,7 @@ void Mount::autostartPostponed() {
     CommandError e = home.request();
     if (e != CE_NONE) {
       DF("WRN: Mount, autostart home request failed with code "); DL(e);
-      finishAutostart();
+      autostartComplete = true;
       return;
     }
   }
@@ -338,7 +334,7 @@ void Mount::autostartPostponed() {
   if (home.state == HS_HOMING) return;
   if (home.failed) {
     DLF("WRN: Mount, autostart home failed");
-    finishAutostart();
+    autostartComplete = true;
     return;
   }
 
@@ -349,15 +345,7 @@ void Mount::autostartPostponed() {
   }
   autoTrackDone = true;
 
-  finishAutostart();
-}
-
-// 启动结束后落实电机保持 不改变原生复位和泊车的断电规则
-void Mount::finishAutostart() {
   autostartComplete = true;
-  #if MOTOR_HOLD_ON_BOOT == ON
-    if (!home.failed && !motorFault() && !initError.nv) enable(true);
-  #endif
 }
 
 // enables or disables tracking, enabling tracking powers on the motors if necessary

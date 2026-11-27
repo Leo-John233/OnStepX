@@ -152,17 +152,13 @@
 #define MOUNT_COORDS_MEMORY           OFF          // OFF, ON 断电后保留架台的近似坐标
                                                    // 需要 FRAM 非易失性存储器 且断电期间架台不得移动
 
-#define MOUNT_ENABLE_IN_STANDBY       OFF          // OFF, ON 在待机状态下启用架台电机驱动器
+#define MOUNT_ENABLE_IN_STANDBY       ON          // OFF, ON 在待机状态下启用架台电机驱动器
 
-// 回零策略与电机保持
+// --- 回零策略 ---
 #define HOME_REQUIRED_ON_BOOT         ON           // ON：开机后须先 Home/Set Home 才能正常 GOTO/跟踪；
                                                    // OFF：沿用原版启动位置假定
 #define HOME_REQUIRED_AFTER_LIMIT     ON           // ON：物理限位后须 Home/Set Home 恢复；
                                                    // OFF：限位仍停止运动，但不强制重新回零
-#define MOTOR_HOLD_ON_BOOT            ON           // ON：开机仅使能电机保持；
-                                                   // OFF：不额外使能电机（不改变上述回零策略）
-
-// --- 回零确认 ---
 // 自动回零速度设置
 #define HOME_FAST_RATE                9            // 1..9；8=半最大速度，9=最大速度
 #define HOME_SLOW_RATE                7            // 1..9；推荐7=48倍恒星速度
