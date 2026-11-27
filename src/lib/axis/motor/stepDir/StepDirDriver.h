@@ -71,6 +71,9 @@ class StepDirDriver {
     // get status info.
     inline DriverStatus getStatus() { return status; }
 
+    void setBrakeFeedbackEnabled(bool enabled);
+    DriverFeedback getBrakeFeedback() const { return brakeFeedback; }
+
     // secondary way to power down not using the enable pin
     // default assume the driver is always enabled, i.e. no control
     virtual bool enable(bool state) { UNUSED(state); return true; }
@@ -114,6 +117,8 @@ class StepDirDriver {
     // read status from driver
     virtual void readStatus() {}
 
+    virtual bool readStatusWithValidity() { readStatus(); return false; }
+
     #if DEBUG != OFF && defined(DEBUG_AXIS) && DEBUG_AXIS != OFF
       // output transport/model-specific status for the selected debug axis
       virtual void debugStatus() {}
@@ -132,6 +137,8 @@ class StepDirDriver {
       DriverStatus lastStatus = {false, {false, false}, {false, false}, false, false, false, false};
     #endif
     unsigned long timeLastStatusUpdate = 0;
+    bool brakeFeedbackEnabled = false;
+    DriverFeedback brakeFeedback = {{false, {false, false}, {false, false}, false, false, false, false}, 0, 0, false};
     #if DEBUG != OFF && defined(DEBUG_AXIS) && DEBUG_AXIS != OFF
       unsigned long timeLastDebugStatus = 0;
       bool debugDriverStatusValid = false;

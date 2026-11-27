@@ -63,6 +63,10 @@ void StepDirTmc5160::modeDecaySlewing() {
 }
 
 void StepDirTmc5160::readStatus() {
+  readStatusWithValidity();
+}
+
+bool StepDirTmc5160::readStatusWithValidity() {
   if (driver.refresh_DRVSTATUS()) {
     status.outputA.shortToGround  = driver.get_DRVSTATUS_s2gA();
     status.outputA.openLoad       = driver.get_DRVSTATUS_olA();
@@ -72,6 +76,7 @@ void StepDirTmc5160::readStatus() {
     status.overTemperature        = driver.get_DRVSTATUS_ot();
     status.standstill             = driver.get_DRVSTATUS_stst();
   }
+  return driver.valid_DRVSTATUS();
 }
 
 #if DEBUG != OFF && defined(DEBUG_AXIS) && DEBUG_AXIS != OFF && defined(DEBUG_SPI) && DEBUG_SPI == ON

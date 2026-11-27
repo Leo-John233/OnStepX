@@ -7,6 +7,18 @@
 
 #include "../../../tasks/OnTask.h"
 
+#ifdef ESP32
+  #include <esp_timer.h>
+#endif
+
+static uint64_t IRAM_ATTR brakeLeaseClock() {
+  #ifdef ESP32
+    return (uint64_t)esp_timer_get_time();
+  #else
+    return (uint64_t)millis() * 1000ULL;
+  #endif
+}
+
 static StepDirMotor *stepDirMotorInstance[9];
 
 #ifndef AXIS1_STEP_PIN
@@ -359,6 +371,57 @@ bool StepDirMotor::enableMoveFast(const bool fast) {
   return true;
 }
 
+void StepDirMotor::setBrakeLeaseRequired(bool required) {
+  cli();
+  const bool wasRequired = brakeLease.required();
+  brakeLease.setRequired(required);
+  if (required && !wasRequired) {
+    digitalWriteF(Pins->step, stepClr);
+    takeStep = false;
+  }
+  sei();
+}
+
+bool StepDirMotor::armBrakeLease(uint32_t sentAtMs) {
+  cli();
+  const uint64_t now = brakeLeaseClock();
+  uint64_t sentAt = 0;
+  const bool result = StepDirBrakeLease::anchor(now, sentAtMs, sentAt) && brakeLease.arm(now, sentAt);
+  sei();
+  return result;
+}
+
+bool StepDirMotor::renewBrakeLease(uint32_t sentAtMs) {
+  cli();
+  const uint64_t now = brakeLeaseClock();
+  uint64_t sentAt = 0;
+  const bool expired = brakeLease.tripped(now);
+  const bool result = !expired && StepDirBrakeLease::anchor(now, sentAtMs, sentAt) && brakeLease.renew(now, sentAt);
+  sei();
+  return result;
+}
+
+void StepDirMotor::disarmBrakeLease() {
+  cli();
+  if (brakeLease.required()) {
+    brakeLease.disarm();
+    digitalWriteF(Pins->step, stepClr);
+    takeStep = false;
+  }
+  sei();
+}
+
+bool StepDirMotor::brakeLeaseTripped() {
+  cli();
+  const bool result = brakeLease.tripped(brakeLease.armed() ? brakeLeaseClock() : 0);
+  sei();
+  return result;
+}
+
+IRAM_ATTR bool StepDirMotor::brakeStepAllowed() {
+  return brakeLease.armed() && brakeLease.allowed(brakeLeaseClock());
+}
+
 // gard local guarantee: stop the step generator and force STEP inactive.
 void StepDirMotor::stopStepTimerAndClearPulse() {
 
@@ -436,6 +499,12 @@ IRAM_ATTR void StepDirMotor::move(const int16_t stepPin) {
   #if STEP_WAVE_FORM == PULSE
     digitalWriteF(stepPin, stepClr);
   #endif
+
+  if (brakeLease.required() && !brakeStepAllowed()) {
+    digitalWriteF(stepPin, stepClr);
+    takeStep = false;
+    return;
+  }
 
   #ifdef GPIO_DIRECTION_PINS
     if (direction > DirNone) return;
@@ -518,6 +587,12 @@ IRAM_ATTR void StepDirMotor::moveFF(const int16_t stepPin) {
     digitalWriteF(stepPin, stepClr);
   #endif
 
+  if (brakeLease.required() && !brakeStepAllowed()) {
+    digitalWriteF(stepPin, stepClr);
+    takeStep = false;
+    return;
+  }
+
   if (microstepModeControl >= MMC_SLEWING_PAUSE) return;
 
   #if STEP_WAVE_FORM == SQUARE
@@ -545,6 +620,12 @@ IRAM_ATTR void StepDirMotor::moveFR(const int16_t stepPin) {
   #if STEP_WAVE_FORM == PULSE
     digitalWriteF(stepPin, stepClr);
   #endif
+
+  if (brakeLease.required() && !brakeStepAllowed()) {
+    digitalWriteF(stepPin, stepClr);
+    takeStep = false;
+    return;
+  }
 
   if (microstepModeControl >= MMC_SLEWING_PAUSE) return;
 

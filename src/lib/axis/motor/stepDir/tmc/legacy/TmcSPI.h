@@ -24,6 +24,7 @@ class TmcSPI {
     // Check for TMC error from DRVSTATUS register
     bool error();
     int refresh_DRVSTATUS();
+    bool valid_DRVSTATUS() const { return statusReadValid; }
     inline bool get_DRVSTATUS_stst()             { return ds_stst;       }
     inline bool get_DRVSTATUS_olA()              { return ds_ola;        }
     inline bool get_DRVSTATUS_olB()              { return ds_olb;        }
@@ -86,6 +87,7 @@ class TmcSPI {
     inline bool set_COOLCONF_sfilt(int v)        { if (v >= 0 && v <= 1)       { cl_sfilt = v; return true; } return false; }
 
   private:
+    bool statusReadValid = false;
     uint8_t write(byte Address, uint32_t data_out);
     uint8_t read(byte Address, uint32_t* data_out);
 

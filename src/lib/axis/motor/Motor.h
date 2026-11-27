@@ -43,6 +43,14 @@ class Motor {
     // get the associated stepper motor driver status
     virtual DriverStatus getDriverStatus() { return errorStatus; }
 
+    virtual void setBrakeFeedbackEnabled(bool enabled) { UNUSED(enabled); }
+    virtual DriverFeedback getBrakeFeedback() { return {errorStatus, 0, 0, false}; }
+    virtual void setBrakeLeaseRequired(bool required) { UNUSED(required); }
+    virtual bool armBrakeLease(uint32_t sentAtMs) { UNUSED(sentAtMs); return false; }
+    virtual bool renewBrakeLease(uint32_t sentAtMs) { UNUSED(sentAtMs); return false; }
+    virtual void disarmBrakeLease() {}
+    virtual bool brakeLeaseTripped() { return true; }
+
     // resets motor and target angular position in steps, also zeros backlash and index 
     virtual void resetPositionSteps(long value);
 

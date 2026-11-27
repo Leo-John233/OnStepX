@@ -58,6 +58,7 @@ class StepDirTmc5160 : public TmcStepDirDriverSG {
   private:
     // read status from driver
     void readStatus();
+    bool readStatusWithValidity();
 
     // set the decay mode STEALTH_CHOP or SPREAD_CYCLE
     void setDecayMode(int decayMode);

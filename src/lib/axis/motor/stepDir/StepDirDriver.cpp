@@ -263,6 +263,13 @@ const char* StepDirDriver::name() {
   return DRIVER_NAME[driverModel];
 }
 
+void StepDirDriver::setBrakeFeedbackEnabled(bool enabled) {
+  if (brakeFeedbackEnabled == enabled) return;
+  brakeFeedbackEnabled = enabled;
+  brakeFeedback.valid = false;
+  if (enabled) timeLastStatusUpdate = millis() - 201U;
+}
+
 // update status info. for driver
 void StepDirDriver::updateStatus() {
   bool readRegisterStatus = statusMode == ON;
@@ -271,17 +278,32 @@ void StepDirDriver::updateStatus() {
     if (debugSelected) readRegisterStatus = true;
   #endif
 
+  const bool nativeRegisterStatus = readRegisterStatus;
+  if (brakeFeedbackEnabled) readRegisterStatus = true;
+
   if (readRegisterStatus) {
     const unsigned long now = millis();
 
     if (now - timeLastStatusUpdate > 200U) {
-      readStatus();
+      DriverStatus nativeStatus = status;
+      const bool valid = brakeFeedbackEnabled ? readStatusWithValidity() : (readStatus(), false);
 
       // open load indication is not reliable in standstill
       status.fault = status.outputA.shortToGround ||
                      status.outputB.shortToGround ||
                      status.overTemperatureWarning ||
                      status.overTemperature;
+
+      if (brakeFeedbackEnabled) {
+        brakeFeedback.valid = valid;
+        if (valid) {
+          brakeFeedback.status = status;
+          brakeFeedback.status.active = true;
+          brakeFeedback.sampledAtMs = millis();
+          ++brakeFeedback.generation;
+        }
+        if (!nativeRegisterStatus) status = nativeStatus;
+      }
 
       timeLastStatusUpdate = now;
     }

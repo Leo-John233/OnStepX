@@ -86,6 +86,10 @@ void StepDirTmc5160::modeDecaySlewing() {
 }
 
 void StepDirTmc5160::readStatus() {
+  readStatusWithValidity();
+}
+
+bool StepDirTmc5160::readStatusWithValidity() {
   TMC2130_n::DRV_STATUS_t status_result;
   status_result.sr = driver->DRV_STATUS();
 
@@ -96,6 +100,10 @@ void StepDirTmc5160::readStatus() {
   status.overTemperatureWarning= status_result.otpw;
   status.overTemperature       = status_result.ot;
   status.standstill            = status_result.stst;
+  #ifndef DRIVER_TMC_STEPPER_HW_SPI
+    if (Pins->m3 == OFF) return false;
+  #endif
+  return status_result.sr != 0 && status_result.sr != 0xFFFFFFFFUL;
 }
 
 // secondary way to power down not using the enable pin

@@ -39,6 +39,7 @@ class StepDirTmc5160 : public TmcStepDirDriverNSG {
   private:
     // read status info. from driver
     void readStatus();
+    bool readStatusWithValidity();
 
     #if DEBUG != OFF && defined(DEBUG_AXIS) && DEBUG_AXIS != OFF && defined(DEBUG_SPI) && DEBUG_SPI == ON
       // output complete SPI/register status for the selected debug axis

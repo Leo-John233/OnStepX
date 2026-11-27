@@ -17,6 +17,13 @@ typedef struct DriverStatus {
   bool fault;
 } DriverStatus;
 
+typedef struct DriverFeedback {
+  DriverStatus status;
+  uint32_t generation;
+  uint32_t sampledAtMs;
+  bool valid;
+} DriverFeedback;
+
 // codes for locale specific name generation of certain terms in SWS, etc.
 // any AxisParameter can instead just pass a string of up to 18 chars directly
 #define AXPN_STEPS_PER_DEG "$1"

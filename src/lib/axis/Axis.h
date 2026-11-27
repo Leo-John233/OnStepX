@@ -398,6 +398,14 @@ public:
   // returns the associated motors driver status
   DriverStatus getStatus();
 
+  void setBrakeFeedbackEnabled(bool enabled) { motor->setBrakeFeedbackEnabled(enabled); }
+  DriverFeedback getBrakeFeedback() { return motor->getBrakeFeedback(); }
+  void setBrakeLeaseRequired(bool required) { motor->setBrakeLeaseRequired(required); }
+  bool armBrakeLease(uint32_t sentAtMs) { return motor->armBrakeLease(sentAtMs); }
+  bool renewBrakeLease(uint32_t sentAtMs) { return motor->renewBrakeLease(sentAtMs); }
+  void disarmBrakeLease() { motor->disarmBrakeLease(); }
+  bool brakeLeaseTripped() { return motor->brakeLeaseTripped(); }
+
   // enables or disables software based position range limits
   // \param state: true to enable or false to disable
   void setMotionLimitsCheck(bool state);

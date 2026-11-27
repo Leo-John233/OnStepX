@@ -196,6 +196,7 @@ uint32_t TmcSPI::read_CHOPCONF() {
 }  
 
 int TmcSPI::refresh_DRVSTATUS() {
+  statusReadValid = false;
   if (!active) return false;
 
   if (model == TMC2130 || model == TMC5160) {
@@ -210,6 +211,7 @@ int TmcSPI::refresh_DRVSTATUS() {
     // first write returns nothing, second the status data
     data_out=0;
     read(REG_DRVSTATUS, &data_out);
+    statusReadValid = !softSpi.outOnly() && data_out != 0 && data_out != 0xFFFFFFFFUL;
     #if DEBUG != OFF && defined(DEBUG_AXIS) && DEBUG_AXIS != OFF && defined(DEBUG_SPI) && DEBUG_SPI == ON
       status_byte = result;
       ds_raw = data_out;
