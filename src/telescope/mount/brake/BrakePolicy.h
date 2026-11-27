@@ -88,7 +88,10 @@ class BrakePolicy {
 
       if (!native()) {
         if (leaseTripped || (linkSeen && age(now, lastAck) >= leaseMs)) latch(4, true);
-        if ((fresh && f.hardFault) || (feedbackSeen && !fresh)) latch(3, true);
+        if ((fresh && f.hardFault) || (feedbackSeen && !fresh)) {
+          driveTrip = true;
+          latch(3, true);
+        }
         else if (fresh && f.softFault) latch(3, false);
       }
 
@@ -96,7 +99,7 @@ class BrakePolicy {
         resetPending = false;
         if (fault && healthy && stopped && outputConfirmed && !outputLevel &&
             age(now, outputSince) >= stopMs) {
-          fault = 0; hard = false;
+          fault = 0; hard = false; driveTrip = false;
           mode = requested = 'A';
           state = 2; target = false;
           outputConfirmed = false;
@@ -109,7 +112,7 @@ class BrakePolicy {
         target = true;
         if (saved != 2) { saveRequest = 2; state = 2; return; }
         if (outputConfirmed && outputLevel && age(now, outputSince) >= stopMs) {
-          fault = 0; hard = false; state = 5;
+          fault = 0; hard = false; driveTrip = false; state = 5;
         }
         return;
       }
@@ -149,6 +152,7 @@ class BrakePolicy {
     bool native() const { return mode == 'X' && requested == 'X' && saved == 2 && state == 5; }
     bool stopping() const { return state == 2; }
     bool hardStop() const { return fault && hard; }
+    bool driverShutdownRequired() const { return driveTrip; }
     bool faulted() const { return fault != 0; }
     bool softLockComplete(uint32_t now) const {
       return fault && !hard && !target && outputConfirmed && !outputLevel && age(now, outputSince) >= stopMs;
@@ -195,6 +199,7 @@ class BrakePolicy {
     char mode = '?', requested = '?';
     uint8_t saved = 0, saveRequest = 0, state = 0, fault = 0, flags = 0xFF;
     bool target = false, stopPending = false, enablePending = false, confirmedMode = false, hard = false;
+    bool driveTrip = false;
     bool coldGuarded = false, feedbackSeen = false, stopSeen = false, stopped = false;
     bool healthySeen = false, healthy = false;
     uint32_t stopSince = 0, healthySince = 0, lastGeneration = 0;

@@ -110,10 +110,20 @@ void Brake::poll() {
   if (policy.takeStop()) {
     stopMount();
     if (policy.faulted()) startupAuthority.requireHome();
-    if (policy.hardStop()) { axis1.disarmBrakeLease(); armed = false; mount.enable(false); poweredDown = true; }
+    if (policy.hardStop()) {
+      axis1.disarmBrakeLease();
+      armed = false;
+    }
   }
-  if (policy.takeEnable()) mount.enable(true);
-  if (policy.softLockComplete(now) && !poweredDown) { mount.enable(false); poweredDown = true; }
+  if (policy.takeEnable()) {
+    mount.enable(true);
+    poweredDown = false;
+  }
+  // 失联时停止步进并保持电机 仅驱动故障允许提前去使能
+  if (!poweredDown && (policy.driverShutdownRequired() || policy.softLockComplete(now))) {
+    mount.enable(false);
+    poweredDown = true;
+  }
   if (policy.motionAllowed()) poweredDown = false;
 
   uint32_t anchor = 0;

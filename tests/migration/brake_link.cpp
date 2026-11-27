@@ -81,6 +81,7 @@ int main() {
   hard.hardFault = true;
   hard.advance(3000);
   assert(!hard.mount.motionAllowed() && hard.mount.hardStop() && !hard.sws.released());
+  assert(hard.mount.driverShutdownRequired());
 
   for (bool reverse : {false, true}) {
     BrakeLink link;
@@ -91,6 +92,7 @@ int main() {
     link.advance(11000);
     assert(link.sws.lost() && !link.sws.released());
     assert(link.stoppedAt && link.lockedAt > link.stoppedAt);
+    assert(!link.mount.driverShutdownRequired());
     link.transmit = link.receive = true;
     link.advance(8000);
     assert(!link.mount.motionAllowed());
