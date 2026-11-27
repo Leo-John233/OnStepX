@@ -24,7 +24,7 @@ struct BrakeLink {
 
   BrakeLink(bool native = false) {
     mount.init(false, false);
-    sws.begin(native, true, true, now);
+    sws.begin(native, true, now);
   }
 
   void advance(uint32_t duration) {

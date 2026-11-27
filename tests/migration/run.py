@@ -408,6 +408,12 @@ if __name__ == '__main__':
         subprocess.run([args.cxx, '-std=c++11', str(ROOT / ('tests/migration/' + name + '.cpp')), '-o', str(brake_exe)], check=True)
         subprocess.run([str(brake_exe)], check=True)
         if name == 'brake_lease': print('brake_lease: PASS', flush=True)
+    sws_src = ROOT.parent / 'SmartWebServer' / 'src'
+    brake_link = OUT / 'brake_link.exe'
+    subprocess.run([args.cxx, '-std=c++11', '-I' + str(sws_src),
+                    str(ROOT / 'tests/migration/brake_link.cpp'),
+                    str(sws_src / 'extensions/brake/Protocol.cpp'), '-o', str(brake_link)], check=True)
+    subprocess.run([str(brake_link)], check=True)
     subprocess.run([sys.executable, '-B', str(ROOT / 'tests/migration/brake_steps.py'), '--cxx', args.cxx], check=True)
     from brake_feedback import check as check_brake_feedback
     check_brake_feedback(args.cxx)
