@@ -34,8 +34,6 @@ bool StepDirTmc2209::init() {
   driver = new TMC2209Stepper();
   if (driver == NULL) return false; 
 
-  int16_t rxPin = Pins->rx;
-
   delay(1);
   #if defined(SERIAL_TMC_HARDWARE_UART)
     #if defined(DEDICATED_MODE_PINS)
@@ -57,15 +55,15 @@ bool StepDirTmc2209::init() {
     #else
       driver->setup(SERIAL_TMC, SERIAL_TMC_BAUD, SERIAL_TMC_ADDRESS_MAP(axisNumber - 1), SERIAL_TMC_RX, SERIAL_TMC_TX);
     #endif
-    rxPin = SERIAL_TMC_RX;
+    #ifdef MOTOR_DRIVER_DETECT
+      const int16_t rxPin = SERIAL_TMC_RX;
+    #endif
   #else
     // pull MS1 and MS2 low for device address 0
     digitalWriteEx(Pins->m0, LOW);
     digitalWriteEx(Pins->m1, LOW);
 
-    #if SERIAL_TMC_RX_DISABLE == true
-      rxPin = OFF;
-    #endif
+    const int16_t rxPin = SERIAL_TMC_RX_DISABLE == true ? OFF : Pins->rx;
     VF("MSG:"); V(axisPrefix);
     VF("SW UART driver pins rx="); V(rxPin); VF(", tx="); V(Pins->tx); VF(", baud="); V(SERIAL_TMC_BAUD); VLF(" bps");
     pinModeEx(rxPin, INPUT_PULLUP);
@@ -127,7 +125,18 @@ void StepDirTmc2209::modeDecaySlewing() {
 }
 
 void StepDirTmc2209::readStatus() {
-  driverStatus = driver->getStatus();
+  applyStatus(driver->getStatus());
+}
+
+bool StepDirTmc2209::readStatusWithValidity() {
+  TMC2209Stepper::Status sample = {};
+  if (!driver || !driver->getStatus(sample)) return false;
+  applyStatus(sample);
+  return true;
+}
+
+void StepDirTmc2209::applyStatus(const TMC2209Stepper::Status &sample) {
+  driverStatus = sample;
   status.outputA.shortToGround  = (bool)driverStatus.short_to_ground_a || (bool)driverStatus.low_side_short_a;
   status.outputA.openLoad       = (bool)driverStatus.open_load_a;
   status.outputB.shortToGround  = (bool)driverStatus.short_to_ground_b || (bool)driverStatus.low_side_short_b;

@@ -63,6 +63,8 @@ class StepDirTmc2209 : public TmcStepDirDriverNSG {
   private:
     // read status info. from driver
     void readStatus();
+    bool readStatusWithValidity() override;
+    void applyStatus(const TMC2209Stepper::Status &sample);
 
     #if DEBUG != OFF && defined(DEBUG_AXIS) && DEBUG_AXIS != OFF && defined(DEBUG_UART) && DEBUG_UART == ON
       // output complete UART/register status for the selected debug axis
@@ -94,7 +96,7 @@ class StepDirTmc2209 : public TmcStepDirDriverNSG {
     uint32_t pc_pwm_ofs   = 0x1e; // default=30,  range 0 to 255 (PWM user defined amplitude offset related to full motor current)
     
     TMC2209Stepper::Status driverStatus = {};
-    TMC2209Stepper *driver;
+    TMC2209Stepper *driver = nullptr;
 };
 
 #endif

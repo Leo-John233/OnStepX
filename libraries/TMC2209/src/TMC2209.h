@@ -90,7 +90,8 @@ public:
     disable();
     disableAutomaticCurrentScaling();
     disableAutomaticGradientAdaptation();
-    if (!isSetupAndCommunicating()) blocking_ = true;
+    // 冷启动确认允许重读一次 持续失败才阻止后续配置写入
+    if (!isSetupAndCommunicating() && !isSetupAndCommunicating()) blocking_ = true;
   }
 
   // identify which microcontroller serial port is connected to the TMC2209
@@ -309,13 +310,19 @@ public:
     uint32_t standstill : 1;
   };
   const static uint8_t CURRENT_SCALING_MAX = 31;
+  bool getStatus(Status &result) {
+    uint32_t raw = 0;
+    if (!readRegister(ADDRESS_DRV_STATUS, raw)) return false;
+    DriveStatus drive_status;
+    drive_status.bytes = raw;
+    result = drive_status.status;
+    return true;
+  }
+
   Status getStatus() {
     DriveStatus drive_status;
     drive_status.bytes = 0;
-    if (!blocking_)
-      drive_status.bytes = read(ADDRESS_DRV_STATUS); 
-    else
-    {
+    if (!tx_only_ && !getStatus(drive_status.status)) {
       drive_status.status.over_temperature_warning = true;
       drive_status.status.over_temperature_shutdown = true;
       drive_status.status.short_to_ground_a = true;
@@ -872,9 +879,10 @@ private:
 
   void readAndStoreRegisters() {
     if (!tx_only_) {
-      global_config_.bytes = readGlobalConfigBytes();
-      chopper_config_.bytes = readChopperConfigBytes();
-      pwm_config_.bytes = readPwmConfigBytes();
+      uint32_t value;
+      if (readRegister(ADDRESS_GCONF, value)) global_config_.bytes = value;
+      if (readRegister(ADDRESS_CHOPCONF, value)) chopper_config_.bytes = value;
+      if (readRegister(ADDRESS_PWMCONF, value)) pwm_config_.bytes = value;
     }
   }
 
@@ -1016,60 +1024,95 @@ private:
     nextCommandReadyMicros = micros() + ((1000 * 1000 * 16) / serial_baud_rate_);
   }
 
-  uint32_t read(uint8_t register_address) {
-    if (tx_only_) return 0;
+  bool readRegister(uint8_t register_address, uint32_t &value) {
+    if (blocking_ || tx_only_ || serial_ptr_ == nullptr || serial_baud_rate_ == 0 ||
+        serial_address_ > 3 || register_address > 0x7F) return false;
 
     yield();
     listen();
 
-    ReadRequestDatagram read_request_datagram;
-    read_request_datagram.bytes = 0;
-    read_request_datagram.sync = SYNC;
-    read_request_datagram.serial_address = serial_address_;
-    read_request_datagram.register_address = register_address;
-    read_request_datagram.rw = RW_READ;
-    read_request_datagram.crc = calculateCrc(read_request_datagram,READ_REQUEST_DATAGRAM_SIZE);
-    sendDatagram(read_request_datagram, READ_REQUEST_DATAGRAM_SIZE);
+    // 清除上次事务残留 并限制异常输入的处理时间
+    uint8_t discarded = 0;
+    while (serial_ptr_->available() > 0 && discarded < 64) {
+      serial_ptr_->read();
+      ++discarded;
+    }
+    if (serial_ptr_->available() > 0) return false;
 
-    uint32_t reply_start_time = micros();
-    while ((long)(micros() - reply_start_time) < (long)REPLY_DELAY_MAX_MICROSECONDS) {
-      if (serial_ptr_->available() >= WRITE_READ_REPLY_DATAGRAM_SIZE) break;
+    if ((uint32_t)((uint32_t)millis() - (uint32_t)lastCommandMillis) < 2U) {
+      while ((int32_t)((uint32_t)micros() - (uint32_t)nextCommandReadyMicros) < 0) {}
     }
 
-    if (serial_ptr_->available() < WRITE_READ_REPLY_DATAGRAM_SIZE) {
-      #if TMC2209_DEBUG >= 1
-        Serial.print("Return timed out, read ");
-        Serial.print(serial_ptr_->available());
-        Serial.print(" bytes: ");
-        while (serial_ptr_->available()) { Serial.print(serial_ptr_->read(), HEX); Serial.print(", "); }
-        Serial.println("");
-      #endif
-      blocking_ = true;
-      return 0;
+    ReadRequestDatagram request;
+    request.bytes = 0;
+    request.sync = SYNC;
+    request.serial_address = serial_address_;
+    request.register_address = register_address;
+    request.rw = RW_READ;
+    request.crc = calculateCrc(request, READ_REQUEST_DATAGRAM_SIZE);
+
+    uint8_t requestBytes[READ_REQUEST_DATAGRAM_SIZE];
+    bool sent = true;
+    for (uint8_t i = 0; i < READ_REQUEST_DATAGRAM_SIZE; ++i) {
+      requestBytes[i] = (request.bytes >> (i * BITS_PER_BYTE)) & BYTE_MAX_VALUE;
+      if (serial_ptr_->write(requestBytes[i]) != 1) { sent = false; break; }
     }
-    #if TMC2209_DEBUG == 1
-      Serial.println("Returned: ");
+    #if defined(TMC2209_HARDWARE_SERIAL)
+      serial_ptr_->flush();
     #endif
 
-    uint64_t byte;
-    uint8_t byte_count = 0;
-    WriteReadReplyDatagram read_reply_datagram;
-    read_reply_datagram.bytes = 0;
-    for (uint8_t i = 0; i<WRITE_READ_REPLY_DATAGRAM_SIZE; ++i) {
-      byte = serial_ptr_->read();
-      read_reply_datagram.bytes |= (byte << (byte_count++ * BITS_PER_BYTE));
-      #if TMC2209_DEBUG == 1
-        Serial.print(byte, HEX); Serial.print(", ");
-      #endif
+    // 帧时间按波特率计算 并预留调度及驱动响应余量
+    uint32_t timeoutUs = (uint32_t)(5000ULL + (160000000ULL + serial_baud_rate_ - 1) / serial_baud_rate_);
+    if (timeoutUs > REPLY_DELAY_MAX_MICROSECONDS) timeoutUs = REPLY_DELAY_MAX_MICROSECONDS;
+    const uint32_t started = micros();
+    uint8_t received[READ_REQUEST_DATAGRAM_SIZE + WRITE_READ_REPLY_DATAGRAM_SIZE] = {};
+    uint8_t count = 0, expected = 0;
+    bool echo = false, malformed = false;
+
+    while (sent && (uint32_t)((uint32_t)micros() - started) < timeoutUs) {
+      if (serial_ptr_->available() <= 0) continue;
+      const int next = serial_ptr_->read();
+      if (next < 0) continue;
+      received[count++] = (uint8_t)next;
+
+      if (count == 1 && received[0] != SYNC) { malformed = true; break; }
+      if (count == 2) {
+        if (received[1] == READ_REPLY_SERIAL_ADDRESS) {
+          expected = WRITE_READ_REPLY_DATAGRAM_SIZE;
+        } else if (received[1] == serial_address_) {
+          echo = true;
+          expected = READ_REQUEST_DATAGRAM_SIZE + WRITE_READ_REPLY_DATAGRAM_SIZE;
+        } else { malformed = true; break; }
+      }
+      if (echo && count <= READ_REQUEST_DATAGRAM_SIZE && received[count - 1] != requestBytes[count - 1]) {
+        malformed = true;
+        break;
+      }
+      if (expected && count == expected) break;
     }
-    #if TMC2209_DEBUG == 1
-      Serial.println("");
-    #endif
 
     lastCommandMillis = millis();
-    nextCommandReadyMicros = micros() + ((1000 * 1000 * 32) / serial_baud_rate_);
+    nextCommandReadyMicros = micros() + ((1000UL * 1000UL * 32UL) / serial_baud_rate_);
+    if (!sent || malformed || expected == 0 || count != expected || serial_ptr_->available() > 0) return false;
 
-    return reverseData(read_reply_datagram.data);
+    const uint8_t offset = echo ? READ_REQUEST_DATAGRAM_SIZE : 0;
+    if (received[offset] != SYNC || received[offset + 1] != READ_REPLY_SERIAL_ADDRESS ||
+        received[offset + 2] != register_address) return false;
+
+    WriteReadReplyDatagram reply;
+    reply.bytes = 0;
+    for (uint8_t i = 0; i < WRITE_READ_REPLY_DATAGRAM_SIZE; ++i) {
+      reply.bytes |= (uint64_t)received[offset + i] << (i * BITS_PER_BYTE);
+    }
+    if (reply.crc != calculateCrc(reply, WRITE_READ_REPLY_DATAGRAM_SIZE)) return false;
+    value = reverseData(reply.data);
+    return true;
+  }
+
+  uint32_t read(uint8_t register_address) {
+    uint32_t value = 0;
+    readRegister(register_address, value);
+    return value;
   }
 
   uint8_t percentToCurrentSetting(uint8_t percent) {
@@ -1102,9 +1145,7 @@ private:
     if (cool_step_enabled_) write(ADDRESS_COOLCONF,cool_config_.bytes);
   }
   void writeStoredChopperConfig() { write(ADDRESS_CHOPCONF, chopper_config_.bytes); }
-  uint32_t readChopperConfigBytes() { return read(ADDRESS_CHOPCONF); }
   void writeStoredPwmConfig() { write(ADDRESS_PWMCONF, pwm_config_.bytes); }
-  uint32_t readPwmConfigBytes() { return read(ADDRESS_PWMCONF); }
 
   #ifdef TMC2209_HARDWARE_SERIAL
     void listen() { }
