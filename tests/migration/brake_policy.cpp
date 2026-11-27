@@ -284,16 +284,18 @@ void persistence() {
   assert(active.reply[1] != '5' && !active.policy.native());
 
   // 从原生模式重新启用时 必须先保存保护模式 并重新取得健康和引脚确认
-  reboot.send('A', true);
-  assert(!reboot.policy.motionAllowed());
+  reboot.send('A', false);
+  assert(reboot.reply[0] == '0' && !reboot.policy.motionAllowed());
   reboot.tick(0);
   reboot.tick(250);
   assert(reboot.policy.storageRequest() == 1);
   reboot.tick(250);
-  assert(reboot.policy.motionHeld());
+  reboot.send('A', false);
+  assert(reboot.reply[0] == '0' && reboot.policy.motionHeld());
   reboot.policy.storageComplete(1, true);
   reboot.tick(1);
-  reboot.send('A', true);
+  reboot.send('A', false);
+  assert(reboot.reply[0] == '1');
   reboot.tick(250);
   assert(reboot.policy.motionHeld());
   reboot.send('A', true);

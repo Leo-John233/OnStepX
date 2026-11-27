@@ -39,8 +39,9 @@ class BrakePolicy {
         levelConfirmed = true;
       } else levelConfirmed = false;
 
-      // 超时后轮询尚未停步时维持已松的闸 意外报告低电平时也不再松闸
-      const bool replyTarget = target && (!linkFaultPending || level);
+      // 等待停机或自动准入时不能用上一模式的 HIGH 重新松闸
+      const bool keepLevel = modeChanged || linkFaultPending || (state == Stopping && (mode == 'A' || mode == 'D'));
+      const bool replyTarget = target && (!keepLevel || level);
       State replyState = modeChanged && !faulted() ? Stopping : state;
       if (linkFaultPending && state != Faulted && state != Offline) replyState = Stopping;
       reply[0] = replyTarget ? '1' : '0';
