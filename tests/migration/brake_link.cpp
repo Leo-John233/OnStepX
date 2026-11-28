@@ -15,17 +15,21 @@ struct BrakeLink {
   uint32_t now = 0;
   bool stopped = true;
   bool driverReady = true;
+  bool driverEnabled = true;
   bool softFault = false;
   bool hardFault = false;
   bool transmit = true;
   bool receive = true;
   bool dropNextReply = false;
   bool identityLost = false;
+  uint8_t persistedMode = 0;
   uint32_t stoppedAt = 0;
   uint32_t lockedAt = 0;
   uint32_t lastRequestAt = 0;
   uint32_t lastRequestAtStop = 0;
   uint32_t lastReplyAt = 0;
+  uint32_t lastModeAt = 0;
+  char lastMode = '?';
   static constexpr uint32_t transactionTimeout = 200;
 
   BrakeLink(bool native = false) {
@@ -37,10 +41,16 @@ struct BrakeLink {
 
   void pollMount() {
     const bool movingWasAllowed = mount.motionAllowed();
-    const MountBrakePolicy::Feedback sample = {driverReady, stopped, hardFault, softFault,
+    const MountBrakePolicy::Feedback sample = {mount.feedbackNeeded() && driverReady, stopped, hardFault, softFault,
       uint8_t(stopped ? 1 : 0), now / 220 + 1, now / 220 * 220};
-    mount.poll(now, sample, stopped, true);
-    if (const auto save = mount.storageRequest()) mount.storageComplete(save, true);
+    mount.poll(now, sample, stopped, driverEnabled);
+    mount.takeStop();
+    if (mount.takeEnable()) driverEnabled = true;
+    if (mount.driverShutdownRequired() || mount.softLockComplete(now)) driverEnabled = false;
+    if (const auto save = mount.storageRequest()) {
+      persistedMode = save;
+      mount.storageComplete(save, true);
+    }
     if (movingWasAllowed && !mount.motionAllowed()) {
       stoppedAt = now;
       lastRequestAtStop = lastRequestAt;
@@ -52,6 +62,7 @@ struct BrakeLink {
     char text[5] = {};
     if (transmit) {
       lastRequestAt = now;
+      if (lastMode != mode) { lastMode = mode; lastModeAt = now; }
       mount.exchange(mode, sws.released(), now, text);
     }
     BrakeReply reply;
@@ -117,6 +128,12 @@ int main() {
   hard.advance(3000);
   assert(!hard.mount.motionAllowed() && hard.mount.hardStop() && !hard.sws.released());
   assert(hard.mount.driverShutdownRequired());
+  assert(!hard.driverEnabled);
+  hard.sws.unlockManually();
+  hard.advance(1500);
+  assert(hard.sws.released() && hard.mount.motionAllowed() && !hard.mount.feedbackNeeded());
+  assert(!hard.mount.driverShutdownRequired() && !hard.mount.faulted());
+  assert(hard.driverEnabled);
 
   for (const bool oneWay : {false, true}) {
     BrakeLink link;
@@ -176,10 +193,17 @@ int main() {
   bare.advance(4000);
   assert(bare.sws.status() == 6 && !bare.sws.fault() && !bare.mount.feedbackNeeded());
   bare.sws.unlockManually();
-  bare.advance(1500);
-  assert(bare.sws.released() && bare.mount.motionHeld());
+  bare.advance(240);
+  assert(bare.sws.released() && bare.mount.motionHeld() && !bare.mount.feedbackNeeded());
+  bare.advance(1000);
+  assert(bare.sws.released() && bare.mount.motionAllowed() && !bare.mount.feedbackNeeded());
+  assert(bare.persistedMode == 0);
+  bare.stopped = false;
   bare.sws.setProtection(true);
-  bare.advance(1500);
+  bare.advance(2500);
+  assert(bare.sws.released() && bare.mount.motionHeld());
+  bare.stopped = true;
+  bare.advance(3500);
   assert(!bare.sws.released() && bare.sws.status() == 6);
   bare.receive = false;
   bare.advance(6500);
@@ -187,5 +211,65 @@ int main() {
   bare.receive = true;
   bare.advance(2000);
   assert(bare.sws.status() == 6 && !bare.sws.lost() && !bare.mount.feedbackNeeded());
-  std::puts("PASS: startup, isolated reply loss, shutdown modes, one-way and full outages, identity loss, reset and native cold boot");
+
+  BrakeLink manual;
+  manual.sws.unlockManually();
+  manual.advance(1500);
+  assert(manual.mount.motionAllowed() && manual.sws.released());
+  assert(manual.persistedMode == 0);
+  manual.stopped = false;
+  manual.transmit = manual.receive = false;
+  manual.advance(3500);
+  assert(manual.sws.released() && manual.mount.motionHeld() && !manual.mount.driverShutdownRequired());
+  manual.transmit = manual.receive = true;
+  manual.advance(3000);
+  assert(manual.mount.motionAllowed() && manual.sws.released());
+  manual.sws.setProtection(true);
+  manual.advance(1200);
+  assert(manual.lastMode == 'A' && manual.mount.motionHeld() && manual.sws.released());
+  manual.stopped = true;
+  manual.advance(4500);
+  assert(manual.mount.motionAllowed() && manual.sws.released() && manual.mount.feedbackNeeded());
+
+  // 已松闸的自动模式转手动时 GPIO5 持续为 HIGH
+  const auto lastLock = manual.lockedAt;
+  manual.sws.unlockManually();
+  manual.advance(1500);
+  assert(manual.mount.motionAllowed() && manual.sws.released() && manual.lockedAt == lastLock);
+  manual.stopped = false;
+  manual.sws.setProtection(false);
+  manual.advance(1200);
+  assert(manual.lastMode == 'D' && manual.mount.motionHeld() && manual.sws.released());
+  manual.stopped = true;
+  manual.advance(3500);
+  assert(manual.mount.motionHeld() && !manual.sws.released());
+
+  BrakeLink returning;
+  returning.sws.unlockManually();
+  returning.advance(1500);
+  assert(returning.mount.motionAllowed());
+  returning.stopped = false;
+  returning.receive = false;
+  returning.advance(2500);
+  assert(returning.sws.manual() && returning.sws.released());
+  returning.sws.setProtection(true);
+  returning.advance(6000);
+  assert(returning.sws.lost() && !returning.sws.released());
+  assert(returning.stoppedAt && returning.lockedAt > returning.stoppedAt);
+  assert(!returning.mount.driverShutdownRequired());
+
+  BrakeLink offFromManual;
+  offFromManual.driverReady = false;
+  offFromManual.sws.unlockManually();
+  offFromManual.advance(1500);
+  assert(offFromManual.mount.motionAllowed());
+  offFromManual.stopped = false;
+  offFromManual.sws = BrakePolicy{};
+  offFromManual.sws.begin(true, false, offFromManual.now);
+  offFromManual.advance(1200);
+  assert(!offFromManual.sws.syncedOff() && offFromManual.sws.released() && offFromManual.mount.motionHeld());
+  offFromManual.stopped = true;
+  offFromManual.advance(4000);
+  assert(offFromManual.sws.syncedOff() && offFromManual.mount.native() && offFromManual.persistedMode == 2);
+  std::puts("PASS: automatic protection, manual interlocks, fixed-port recovery, stop-before-lock and native OFF");
 }
