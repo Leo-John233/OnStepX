@@ -17,6 +17,22 @@ class BrakePolicy {
     }
 
     void exchange(char command, bool level, uint32_t now, char* reply) {
+      if (command == 'H') {
+        if (native()) writeReply(reply, true, Native, 0xFF);
+        else exchangeManual(level, now, reply);
+        return;
+      }
+      if (mode == 'H') {
+        if (command == 'R') {
+          writeReply(reply, true, state, 0xFF);
+          return;
+        }
+        returningFromManual = true;
+        feedbackSeen = detectStarted = false;
+        clearStopped();
+        clearHealthy();
+        clearConfirmation();
+      }
       if (state == DriverUnknown && command != 'X') {
         writeReply(reply, false, DriverUnknown, 0xFF);
         return;
@@ -55,6 +71,10 @@ class BrakePolicy {
 
     void poll(uint32_t now, const Feedback& f, bool localStopped, bool driveEnabled) {
       if (native()) return;
+      if (mode == 'H') {
+        pollManual(now, driveEnabled);
+        return;
+      }
       const bool driverUnknown = state == DriverUnknown;
       if (driverUnknown && mode != 'X') return;
       if (modeChanged) {
@@ -69,6 +89,9 @@ class BrakePolicy {
 
       const bool fresh = f.valid && now - f.sampledAt <= feedbackMs;
       if (!driverUnknown) updateFeedback(f, fresh, localStopped);
+      // 退出手动时先保持松闸 等两轴停机后再由自动保护接管
+      if (returningFromManual && !localStopped) return;
+      if (mode != 'X') returningFromManual = false;
       if (!feedbackSeen && !driverUnknown && mode != 'X' && !faulted()) {
         if (!detectStarted) {
           detectStarted = true;
@@ -103,7 +126,8 @@ class BrakePolicy {
       }
 
       // 冷启动从未放开轴层运动时 本地停稳也可用于同步编译关闭模式
-      if (mode == 'X' && online && (stopped || (coldGuarded && localStopped))) {
+      if (mode == 'X' && online &&
+          (stopped || (localStopped && (coldGuarded || (returningFromManual && !feedbackSeen))))) {
         setTarget(true);
         if (!driverUnknown) state = Stopping;
         if (confirmed(now)) {
@@ -142,7 +166,7 @@ class BrakePolicy {
           clearConfirmation();
           state = Waiting;
         } else {
-          setTarget(mode == 'H');
+          setTarget(false);
           if (confirmed(now)) state = Waiting;
         }
       }
@@ -154,7 +178,7 @@ class BrakePolicy {
 
     bool motionAllowed() const { return native() || (state == Ready && !modeChanged && !linkFaultPending); }
     bool native() const { return state == Native && !modeChanged; }
-    bool feedbackNeeded() const { return !native() && state != DriverUnknown; }
+    bool feedbackNeeded() const { return mode != 'H' && !native() && state != DriverUnknown; }
     bool motionHeld() const { return !motionAllowed(); }
     bool hardStop() const { return fault != None && fault != Warning; }
     bool driverShutdownRequired() const { return fault == Driver; }
@@ -191,6 +215,45 @@ class BrakePolicy {
       reply[2] = hex(flags >> 4);
       reply[3] = hex(flags & 15);
       reply[4] = 0;
+    }
+    void exchangeManual(bool level, uint32_t now, char *reply) {
+      if (mode != 'H') {
+        mode = 'H';
+        state = Stopping;
+        fault = None;
+        modeChanged = returningFromManual = linkFaultPending = false;
+        resetPending = enablePending = false;
+        stopPending = true;
+        saveRequest = 0;
+        flags = 0xFF;
+        setTarget(true);
+        clearConfirmation();
+      } else if (!level || now - lastLinkMs >= linkMs) {
+        if (state == Ready) stopPending = true;
+        state = Stopping;
+        clearConfirmation();
+      }
+      linkSeen = true;
+      lastLinkMs = now;
+      // 手动模式由 SWS 先松闸 H1 即为引脚回读
+      if (level) {
+        if (!levelConfirmed) levelSince = now;
+        levelConfirmed = true;
+      }
+      writeReply(reply, true, state, 0xFF);
+    }
+    void pollManual(uint32_t now, bool driveEnabled) {
+      if (now - lastLinkMs >= linkMs) {
+        if (state == Ready) stopPending = true;
+        state = Stopping;
+        clearConfirmation();
+        return;
+      }
+      if (state == Stopping && !stopPending && confirmed(now)) {
+        state = Ready;
+        coldGuarded = false;
+        enablePending = !driveEnabled;
+      }
     }
     bool confirmed(uint32_t now) const { return levelConfirmed && now - levelSince >= stopMs; }
     void clearConfirmation() { targetSent = false; levelConfirmed = false; }
@@ -242,6 +305,7 @@ class BrakePolicy {
       state = Native;
       fault = None;
       coldGuarded = false;
+      returningFromManual = false;
       target = true;
       clearConfirmation();
       feedbackSeen = false;
@@ -261,6 +325,7 @@ class BrakePolicy {
     bool linkSeen = false, linkFaultPending = false;
     bool feedbackSeen = false, stopSeen = false, stopped = false, healthySeen = false, healthy = false;
     bool detectStarted = false;
+    bool returningFromManual = false;
     uint32_t detectSince = 0;
     uint32_t lastLinkMs = 0, levelSince = 0, lastGeneration = 0, lastSampleMs = 0, stopSince = 0, healthySince = 0;
 };

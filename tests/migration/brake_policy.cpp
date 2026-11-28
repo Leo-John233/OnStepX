@@ -108,14 +108,12 @@ void modeChanges() {
   r.send('D', false);
   assert(r.reply[1] == '0' && !r.policy.motionAllowed());
   r.send('H', true);
-  r.tick(0);
-  r.tick(250);
+  assert(r.policy.takeStop() && r.reply[0] == '1');
+  r.tick(249);
+  assert(!r.policy.motionAllowed());
+  r.tick(1);
   r.send('H', true);
-  assert(r.reply[0] == '1' && !r.policy.motionAllowed());
-  r.send('H', true);
-  r.tick(250);
-  r.send('H', true);
-  assert(r.reply[1] == '0' && !r.policy.motionAllowed());
+  assert(r.reply[1] == '1' && r.policy.motionAllowed());
 }
 
 void softFault() {
@@ -311,7 +309,7 @@ void missingDriver() {
   assert(r.policy.feedbackNeeded() && r.policy.motionHeld() && !r.policy.faulted());
   r.tick(1);
   assert(!r.policy.feedbackNeeded() && r.policy.motionHeld() && !r.policy.faulted());
-  for (const char mode : "ADHR") {
+  for (const char mode : "ADR") {
     if (!mode) break;
     r.send(mode, mode == 'H');
     assert(std::strcmp(r.reply, "06FF") == 0);
@@ -347,6 +345,66 @@ void missingDriver() {
   assert(std::strcmp(delayed.reply, "06FF") == 0 && !delayed.policy.faulted());
 }
 
+void manualBypass() {
+  Rig bare(false, false);
+  bare.feedback.valid = false;
+  bare.enabled = false;
+  bare.tick(0);
+  bare.tick(2000);
+  bare.send('H', false);
+  assert(std::strcmp(bare.reply, "12FF") == 0 && bare.policy.motionHeld());
+  assert(bare.policy.takeStop() && !bare.policy.feedbackNeeded() && !bare.policy.faulted());
+  bare.tick(500);
+  assert(bare.policy.motionHeld() && !bare.policy.takeEnable());
+  bare.send('H', true);
+  bare.tick(249);
+  assert(bare.policy.motionHeld());
+  bare.tick(1);
+  assert(bare.policy.motionAllowed() && bare.policy.takeEnable() && !bare.policy.storageRequest());
+  bare.send('H', false);
+  assert(bare.policy.motionHeld() && bare.policy.takeStop());
+
+  Rig fault;
+  fault.ready();
+  fault.feedback.hardFault = true;
+  fault.tick(1);
+  assert(fault.policy.driverShutdownRequired());
+  fault.enabled = false;
+  fault.send('H', true);
+  assert(!fault.policy.faulted() && !fault.policy.driverShutdownRequired() && fault.policy.takeStop());
+  fault.tick(250);
+  assert(fault.policy.motionAllowed() && fault.policy.takeEnable() && !fault.policy.feedbackNeeded());
+
+  Rig offline;
+  offline.ready();
+  offline.tick(3000);
+  assert(offline.policy.faulted() && offline.policy.motionHeld());
+  offline.send('H', true);
+  assert(!offline.policy.faulted() && offline.policy.takeStop());
+  offline.tick(250);
+  assert(offline.policy.motionAllowed());
+  offline.tick(2749);
+  assert(offline.policy.motionAllowed());
+  offline.tick(1);
+  assert(offline.policy.motionHeld() && offline.policy.takeStop() && !offline.policy.driverShutdownRequired());
+  offline.send('H', true);
+  offline.tick(249);
+  assert(offline.policy.motionHeld());
+  offline.tick(1);
+  assert(offline.policy.motionAllowed());
+  offline.stopped = false;
+  offline.feedback.hardFault = true;
+  offline.send('A', true);
+  assert(offline.policy.motionHeld() && offline.reply[0] == '1');
+  offline.tick(0);
+  offline.send('A', true);
+  assert(offline.policy.takeStop() && offline.reply[0] == '1' && !offline.policy.driverShutdownRequired());
+  offline.stopped = true;
+  offline.tick(1);
+  offline.send('A', true);
+  assert(offline.reply[0] == '0' && offline.reply[1] == '3' && offline.policy.driverShutdownRequired());
+}
+
 int main() {
   startup();
   modeChanges();
@@ -355,5 +413,6 @@ int main() {
   linkLoss();
   persistence();
   missingDriver();
+  manualBypass();
   std::puts("brake policy: PASS");
 }

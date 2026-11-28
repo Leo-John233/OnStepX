@@ -83,22 +83,27 @@ void Brake::poll() {
     sample.sampledAt = f.sampledAtMs;
   }
   const bool stopped = !mount.isTracking() && !mount.isSlewing() && guide.state == GU_NONE &&
-                       goTo.state == GS_NONE && home.state == HS_NONE;
+                       goTo.state == GS_NONE && home.state == HS_NONE &&
+                       axis1.getFrequencySteps() == 0.0F && axis2.getFrequencySteps() == 0.0F;
   // 驱动回读可能跨毫秒 使用采样完成后的时钟计算帧龄
   const uint32_t now = millis();
   policy.poll(now, sample, stopped, axis1.isEnabled());
-  axis1.setMotionHold(policy.motionHeld());
+  if (policy.motionHeld()) axis1.setMotionHold(true);
   if (feedbackEnabled && !policy.feedbackNeeded()) {
     axis1.setBrakeFeedbackEnabled(false);
     feedbackEnabled = false;
   }
-  if (policy.native()) return;
+  if (policy.native()) {
+    axis1.setMotionHold(false);
+    return;
+  }
 
   if (policy.takeStop()) {
     if (policy.faulted()) startupAuthority.requireHome();
     stopMount();
   }
   if (policy.takeEnable()) mount.enable(true);
+  if (!policy.motionHeld()) axis1.setMotionHold(false);
   // 链路故障保留使能 硬驱动故障立即去使能 软故障等待落闸确认
   if ((policy.driverShutdownRequired() || policy.softLockComplete(now)) &&
       (axis1.isEnabled() || axis2.isEnabled())) {
