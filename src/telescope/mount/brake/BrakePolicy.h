@@ -17,8 +17,12 @@ class BrakePolicy {
     }
 
     void exchange(char command, bool level, uint32_t now, char* reply) {
+      if (state == DriverUnknown && command != 'X') {
+        writeReply(reply, false, DriverUnknown, 0xFF);
+        return;
+      }
       // 两次轮询之间也可能断链后重连 先记下已发生的超时再刷新时钟
-      if (!native() && linkSeen && now - lastLinkMs >= linkMs) {
+      if (!native() && feedbackSeen && linkSeen && now - lastLinkMs >= linkMs) {
         linkFaultPending = true;
         clearConfirmation();
       }
@@ -43,33 +47,49 @@ class BrakePolicy {
       const bool keepLevel = modeChanged || linkFaultPending || (state == Stopping && (mode == 'A' || mode == 'D'));
       const bool replyTarget = target && (!keepLevel || level);
       State replyState = modeChanged && !faulted() ? Stopping : state;
+      if (state == DriverUnknown) replyState = Stopping;
       if (linkFaultPending && state != Faulted && state != Offline) replyState = Stopping;
-      reply[0] = replyTarget ? '1' : '0';
-      reply[1] = '0' + replyState;
-      reply[2] = hex(flags >> 4);
-      reply[3] = hex(flags & 15);
-      reply[4] = 0;
+      writeReply(reply, replyTarget, replyState, flags);
       targetSent = replyTarget == target;
     }
 
     void poll(uint32_t now, const Feedback& f, bool localStopped, bool driveEnabled) {
       if (native()) return;
+      const bool driverUnknown = state == DriverUnknown;
+      if (driverUnknown && mode != 'X') return;
       if (modeChanged) {
         modeChanged = false;
-        stopPending = true;
-        state = Stopping;
+        if (!driverUnknown) {
+          stopPending = true;
+          state = Stopping;
+        }
         clearStopped();
         clearConfirmation();
       }
 
       const bool fresh = f.valid && now - f.sampledAt <= feedbackMs;
-      updateFeedback(f, fresh, localStopped);
+      if (!driverUnknown) updateFeedback(f, fresh, localStopped);
+      if (!feedbackSeen && !driverUnknown && mode != 'X' && !faulted()) {
+        if (!detectStarted) {
+          detectStarted = true;
+          detectSince = now;
+        }
+        if (now - detectSince >= driverDetectMs) {
+          state = DriverUnknown;
+          setTarget(false);
+          clearConfirmation();
+          flags = 0xFF;
+          return;
+        }
+      }
       const bool online = linkSeen && now - lastLinkMs < linkMs;
-      if (linkFaultPending || (linkSeen && !online)) latch(LinkLoss);
+      if (linkFaultPending || (feedbackSeen && linkSeen && !online)) latch(LinkLoss);
       linkFaultPending = false;
       if (!online) clearConfirmation();
-      if ((fresh && f.hardFault) || (feedbackSeen && !fresh)) latch(Driver);
-      else if (fresh && f.softFault) latch(Warning);
+      if (!driverUnknown) {
+        if ((fresh && f.hardFault) || (feedbackSeen && !fresh)) latch(Driver);
+        else if (fresh && f.softFault) latch(Warning);
+      }
 
       if (resetPending) {
         resetPending = false;
@@ -85,11 +105,15 @@ class BrakePolicy {
       // 冷启动从未放开轴层运动时 本地停稳也可用于同步编译关闭模式
       if (mode == 'X' && online && (stopped || (coldGuarded && localStopped))) {
         setTarget(true);
-        state = Stopping;
+        if (!driverUnknown) state = Stopping;
         if (confirmed(now)) {
           if (saved != savedOff) requestSave(savedOff);
           else enterNative();
         }
+        return;
+      }
+      if (driverUnknown) {
+        setTarget(false);
         return;
       }
 
@@ -130,6 +154,7 @@ class BrakePolicy {
 
     bool motionAllowed() const { return native() || (state == Ready && !modeChanged && !linkFaultPending); }
     bool native() const { return state == Native && !modeChanged; }
+    bool feedbackNeeded() const { return !native() && state != DriverUnknown; }
     bool motionHeld() const { return !motionAllowed(); }
     bool hardStop() const { return fault != None && fault != Warning; }
     bool driverShutdownRequired() const { return fault == Driver; }
@@ -144,18 +169,29 @@ class BrakePolicy {
       if (value != saveRequest) return;
       saveRequest = 0;
       if (ok) saved = value;
-      else { latch(Storage); clearConfirmation(); }
+      else {
+        if (state != DriverUnknown) latch(Storage);
+        clearConfirmation();
+      }
     }
     void supervisionFailed() { latch(LinkLoss); }
 
   private:
-    enum State : uint8_t { Waiting, Ready, Stopping, Faulted, Offline, Native };
+    enum State : uint8_t { Waiting, Ready, Stopping, Faulted, Offline, Native, DriverUnknown };
     // 故障可升级 硬驱动故障始终优先于链路故障
     enum Fault : uint8_t { None, Warning, LinkLoss, Storage, Driver };
     static constexpr uint8_t savedOn = 1, savedOff = 2;
     static constexpr uint32_t linkMs = 3000, feedbackMs = 750, stopMs = 250, healthyMs = 500;
+    static constexpr uint32_t driverDetectMs = 2000;
 
     static char hex(uint8_t n) { return n < 10 ? '0' + n : 'A' + n - 10; }
+    static void writeReply(char *reply, bool level, State state, uint8_t flags) {
+      reply[0] = level ? '1' : '0';
+      reply[1] = '0' + state;
+      reply[2] = hex(flags >> 4);
+      reply[3] = hex(flags & 15);
+      reply[4] = 0;
+    }
     bool confirmed(uint32_t now) const { return levelConfirmed && now - levelSince >= stopMs; }
     void clearConfirmation() { targetSent = false; levelConfirmed = false; }
     void setTarget(bool level) {
@@ -209,6 +245,7 @@ class BrakePolicy {
       target = true;
       clearConfirmation();
       feedbackSeen = false;
+      detectStarted = false;
       clearStopped();
       clearHealthy();
       flags = 0xFF;
@@ -223,5 +260,7 @@ class BrakePolicy {
     bool target = false, targetSent = false, levelConfirmed = false;
     bool linkSeen = false, linkFaultPending = false;
     bool feedbackSeen = false, stopSeen = false, stopped = false, healthySeen = false, healthy = false;
+    bool detectStarted = false;
+    uint32_t detectSince = 0;
     uint32_t lastLinkMs = 0, levelSince = 0, lastGeneration = 0, lastSampleMs = 0, stopSince = 0, healthySince = 0;
 };

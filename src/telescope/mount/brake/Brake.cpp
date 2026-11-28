@@ -36,7 +36,7 @@ void Brake::init() {
                      (value == modeOn || value == modeOff);
   policy.init(valid && value == modeOff, valid);
   axis1.setMotionHold(policy.motionHeld());
-  feedbackEnabled = !policy.native();
+  feedbackEnabled = policy.feedbackNeeded();
   axis1.setBrakeFeedbackEnabled(feedbackEnabled);
 }
 
@@ -60,36 +60,39 @@ bool Brake::command(char* reply, const char* parameter) {
 }
 
 void Brake::poll() {
-  if (policy.native()) return;
-  if (!feedbackEnabled) {
-    feedbackEnabled = true;
-    axis1.setBrakeFeedbackEnabled(true);
+  const bool feedbackNeeded = policy.feedbackNeeded();
+  if (feedbackEnabled != feedbackNeeded) {
+    axis1.setBrakeFeedbackEnabled(feedbackNeeded);
+    feedbackEnabled = feedbackNeeded;
   }
-  const DriverFeedback f = axis1.getBrakeFeedback();
-  const DriverStatus& s = f.status;
-  BrakePolicy::Feedback sample;
-  sample.valid = f.valid;
-  sample.standstill = s.standstill;
-  sample.hardFault = s.outputA.shortToGround || s.outputB.shortToGround || s.overTemperature;
-  sample.softFault = s.overTemperatureWarning ||
-                     (!s.standstill && (s.outputA.openLoad || s.outputB.openLoad));
-  sample.flags = (s.standstill ? 1 : 0) | (s.outputA.openLoad ? 2 : 0) |
-                 (s.outputB.openLoad ? 4 : 0) | (s.outputA.shortToGround ? 8 : 0) |
-                 (s.outputB.shortToGround ? 16 : 0) | (s.overTemperature ? 32 : 0) |
-                 (s.overTemperatureWarning ? 64 : 0) | (s.fault ? 128 : 0);
-  sample.generation = f.generation;
-  sample.sampledAt = f.sampledAtMs;
+  if (policy.native()) return;
+  BrakePolicy::Feedback sample{};
+  if (feedbackNeeded) {
+    const DriverFeedback f = axis1.getBrakeFeedback();
+    const DriverStatus& s = f.status;
+    sample.valid = f.valid;
+    sample.standstill = s.standstill;
+    sample.hardFault = s.outputA.shortToGround || s.outputB.shortToGround || s.overTemperature;
+    sample.softFault = s.overTemperatureWarning ||
+                       (!s.standstill && (s.outputA.openLoad || s.outputB.openLoad));
+    sample.flags = (s.standstill ? 1 : 0) | (s.outputA.openLoad ? 2 : 0) |
+                   (s.outputB.openLoad ? 4 : 0) | (s.outputA.shortToGround ? 8 : 0) |
+                   (s.outputB.shortToGround ? 16 : 0) | (s.overTemperature ? 32 : 0) |
+                   (s.overTemperatureWarning ? 64 : 0) | (s.fault ? 128 : 0);
+    sample.generation = f.generation;
+    sample.sampledAt = f.sampledAtMs;
+  }
   const bool stopped = !mount.isTracking() && !mount.isSlewing() && guide.state == GU_NONE &&
                        goTo.state == GS_NONE && home.state == HS_NONE;
   // 驱动回读可能跨毫秒 使用采样完成后的时钟计算帧龄
   const uint32_t now = millis();
   policy.poll(now, sample, stopped, axis1.isEnabled());
   axis1.setMotionHold(policy.motionHeld());
-  if (policy.native()) {
+  if (feedbackEnabled && !policy.feedbackNeeded()) {
     axis1.setBrakeFeedbackEnabled(false);
     feedbackEnabled = false;
-    return;
   }
+  if (policy.native()) return;
 
   if (policy.takeStop()) {
     if (policy.faulted()) startupAuthority.requireHome();

@@ -166,10 +166,26 @@ int main() {
   BrakeLink reenabled;
   reenabled.mount.init(true, true);
   reenabled.driverReady = false;
-  reenabled.advance(6000);
+  reenabled.advance(1500);
   assert(!reenabled.sws.released() && !reenabled.mount.motionAllowed());
   reenabled.driverReady = true;
   reenabled.advance(12000);
   assert(reenabled.sws.released() && reenabled.mount.motionAllowed());
+  BrakeLink bare;
+  bare.driverReady = false;
+  bare.advance(4000);
+  assert(bare.sws.status() == 6 && !bare.sws.fault() && !bare.mount.feedbackNeeded());
+  bare.sws.unlockManually();
+  bare.advance(1500);
+  assert(bare.sws.released() && bare.mount.motionHeld());
+  bare.sws.setProtection(true);
+  bare.advance(1500);
+  assert(!bare.sws.released() && bare.sws.status() == 6);
+  bare.receive = false;
+  bare.advance(6500);
+  assert(bare.sws.lost() && !bare.mount.faulted());
+  bare.receive = true;
+  bare.advance(2000);
+  assert(bare.sws.status() == 6 && !bare.sws.lost() && !bare.mount.feedbackNeeded());
   std::puts("PASS: startup, isolated reply loss, shutdown modes, one-way and full outages, identity loss, reset and native cold boot");
 }

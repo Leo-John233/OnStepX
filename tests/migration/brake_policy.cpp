@@ -303,6 +303,50 @@ void persistence() {
   assert(reboot.policy.motionAllowed() && !reboot.policy.native() && !reboot.policy.storageRequest());
 }
 
+void missingDriver() {
+  Rig r(false, false, UINT32_MAX - 1000);
+  r.enabled = r.feedback.valid = false;
+  r.tick(0);
+  r.tick(1999);
+  assert(r.policy.feedbackNeeded() && r.policy.motionHeld() && !r.policy.faulted());
+  r.tick(1);
+  assert(!r.policy.feedbackNeeded() && r.policy.motionHeld() && !r.policy.faulted());
+  for (const char mode : "ADHR") {
+    if (!mode) break;
+    r.send(mode, mode == 'H');
+    assert(std::strcmp(r.reply, "06FF") == 0);
+    r.tick(3100);
+    assert(!r.policy.feedbackNeeded() && r.policy.motionHeld());
+    assert(!r.policy.faulted() && !r.policy.takeStop() && !r.policy.takeEnable());
+  }
+  // 已停检时不消费新反馈 直到编译关闭模式完成持久化
+  r.feedback.valid = true;
+  r.tick(250);
+  r.send('A', false);
+  assert(std::strcmp(r.reply, "06FF") == 0);
+  r.send('X', true);
+  r.tick(0);
+  assert(!r.policy.feedbackNeeded() && r.policy.motionHeld());
+  r.send('X', true);
+  assert(std::strcmp(r.reply, "12FF") == 0);
+  r.send('X', true);
+  r.tick(250);
+  assert(r.policy.storageRequest() == 2 && !r.policy.native());
+  r.policy.storageComplete(2, true);
+  r.tick(0);
+  r.send('X', true);
+  assert(std::strcmp(r.reply, "15FF") == 0 && r.policy.native() && !r.policy.feedbackNeeded());
+
+  Rig delayed;
+  delayed.feedback.valid = false;
+  delayed.send('A', false);
+  delayed.tick(0);
+  assert(delayed.policy.takeStop());
+  delayed.tick(3200);
+  delayed.send('A', false);
+  assert(std::strcmp(delayed.reply, "06FF") == 0 && !delayed.policy.faulted());
+}
+
 int main() {
   startup();
   modeChanges();
@@ -310,5 +354,6 @@ int main() {
   hardFaultAndReset();
   linkLoss();
   persistence();
+  missingDriver();
   std::puts("brake policy: PASS");
 }
