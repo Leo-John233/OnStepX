@@ -36,6 +36,20 @@
   HAL_RESET_FUNC;
 #endif
 
+static bool flushNvBeforeReset() {
+  NvDevice &device = nv().active();
+  if (device.hasCommit() && device.commit() != NvDevice::IoStatus::Ok) return false;
+
+  const uint32_t startMs = millis();
+  const uint32_t timeoutMs = 30000;
+  // The command runs at a higher priority than the NV service task.
+  while (!device.commitDone() && (uint32_t)(millis() - startMs) < timeoutMs) {
+    nv().poll();
+    tasks.yield(1);
+  }
+  return device.commitDone();
+}
+
 #if SERIAL_B_ESP_FLASHING == ON
 // 停稳后发送提示 并在切换波特率前发完数据
 static void addonFlashReady() {
@@ -152,11 +166,7 @@ bool Telescope::command(char reply[], char command[], char parameter[], bool *su
 
       #ifdef HAL_RESET
         VLF("MSG: Mount, flushing NV/EEPROM before reset...");
-        bool flushOk = !nv().active().hasCommit() || nv().active().commit() == NvDevice::IoStatus::Ok;
-        const uint32_t startMs = millis();
-        const uint32_t timeoutMs = 30000;
-        while (flushOk && !nv().active().commitDone() && (uint32_t)(millis() - startMs) < timeoutMs) { tasks.yield(1); }
-        if (flushOk && nv().active().commitDone()) {
+        if (flushNvBeforeReset()) {
           VLF("MSG: Mount, resetting OnStep...");
           tasks.yield(1000);
           HAL_RESET();
@@ -169,10 +179,15 @@ bool Telescope::command(char reply[], char command[], char parameter[], bool *su
       *numericReply = false;
     } else
 
-    // :ENVRESET# Wipe flash
+    // :ENVRESET# Reset NV memory to defaults on the next boot
     if (command[1] == 'N' && parameter[0] == 'V' && parameter[1] == 'R' && parameter[2] == 'E' && parameter[3] == 'S' && parameter[4] == 'E' && parameter[5] == 'T' && parameter[6] == 0) {
-      nv().volume().invalidateNextMount();
-      strcpy(reply, "NV memory will be cleared on the next boot.");
+      if (nv().volume().invalidateNextMount() == NvVolume::Status::Ok && flushNvBeforeReset()) {
+        strcpy(reply, "NV memory will be cleared on the next boot.");
+      } else {
+        DLF("WRN: Mount, NV reset write failed or timed out");
+        *commandError = CE_0;
+        strcpy(reply, "NV reset failed; retry before rebooting.");
+      }
       *numericReply = false;
     } else
 

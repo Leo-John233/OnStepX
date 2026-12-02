@@ -21,9 +21,19 @@
 #include "../startupAuthority/StartupAuthority.h"
 
 bool Status::command(char *reply, char *command, char *parameter, bool *suppressFrame, bool *numericReply, CommandError *commandError) {
+  // The buffer encodes a raw LX200 ACK with an A/P marker. Its checksum error uses '0'.
+  const bool workingModeQuery = command[0] == 'G' && command[1] == 'w' && parameter[0] == 0;
+  const bool lx200Ack = command[0] == (char)6 && (command[1] == 'A' || command[1] == 'P');
+  if (workingModeQuery || lx200Ack) {
+    reply[0] = (transform.mountType == ALTAZM || transform.mountType == ALTALT) ? 'A' : 'P';
+    reply[1] = 0;
+    *numericReply = false;
+    *suppressFrame = true;
+    return true;
+  }
+
   // 回零未完成或位置不可信时不报告已在原点
   const bool verifiedHome = startupAuthority.trusted() && home.state == HS_NONE && !home.failed && !mount.isSlewing() && mount.isHome();
-  UNUSED(suppressFrame);
 
   if (command[0] == 'G') {
     // :Gm#       Gets the meridian pier-side

@@ -539,8 +539,8 @@ void Mount::poll() {
     behind.d -= trackingRateGuideRadsDec;
   }
 
-  // transfer to variables named appropriately for mount coordinates
-  float aheadAxis1, aheadAxis2, behindAxis1, behindAxis2;
+  // Keep coordinate precision until the tracking-rate differences are calculated.
+  double aheadAxis1, aheadAxis2, behindAxis1, behindAxis2;
   if (transform.mountType == ALTAZM) {
     transform.equToHor(&ahead);
     aheadAxis1 = ahead.z;

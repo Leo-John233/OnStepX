@@ -149,6 +149,11 @@ bool Site::command(char *reply, char *command, char *parameter, bool *suppressFr
         dateIsReady = true;
         setDateTime(localToUT1(calendars.gregorianToJulian(local)));        
         updateTLS();
+        #ifdef STRICT_LX200_DATE
+          // Provide the extended success response expected by strict LX200 clients.
+          strcpy(reply, "1Updating planetary data#                                ");
+          *numericReply = false;
+        #endif
       } else *commandError = CE_PARAM_FORM;
     } else
 

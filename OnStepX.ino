@@ -40,8 +40,8 @@
 // 固件版本 -------------------------------------------------------------------------------------------------------------------------
 #define FirmwareName                "On-Step"
 #define FirmwareVersionMajor        10
-#define FirmwareVersionMinor        28     // 次版本号范围为 00 至 99
-#define FirmwareVersionPatch        "w"    // 主版本号和次版本号及补丁版本示例 10.03c
+#define FirmwareVersionMinor        29     // 次版本号范围为 00 至 99
+#define FirmwareVersionPatch        "f"    // 主版本号和次版本号及补丁版本示例 10.03c
 #define FirmwareVersionConfig       6      // 内部版本号 用于跟踪配置文件变更
 
 #include "src/Common.h"

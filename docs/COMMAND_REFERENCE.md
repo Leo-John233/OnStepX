@@ -92,7 +92,7 @@ These come from `ProcessCmds.cpp`, not from a subsystem `*.command.cpp`.
 | `:SB8#` | `1` then switches to 2400 baud | Set serial baud rate |
 | `:SB9#` | `1` then switches to 1200 baud | Set serial baud rate |
 | `:GE#` | `CC#` | Get last command error code |
-| `<0x06>` | `A`, `P`, or `CK_FAIL` style response | Special LX200 status query/checksum-fail path handled by the buffer/processor |
+| `<0x06>` | `A` or `P` without `#` | Raw LX200 working-mode query |
 
 ## Dispatcher Notes
 
@@ -165,8 +165,8 @@ That matters because some command names are reused by different subsystems, espe
 | `:GX80#` | `HH:MM:SS.ss#` | UT1 time |
 | `:GX81#` | `MM/DD/YY#` | UT1 date |
 | `:GX89#` | `0` or `1` | Date/time ready status. `0` means ready, `1` means not ready. |
-| `:SCMM/DD/YY#` | `0/1` | Set local date |
-| `:SCMM/DD/YYYY#` | `0/1` | Set local date |
+| `:SCMM/DD/YY#` | `0/1` | Set local date. Defining `STRICT_LX200_DATE` enables the extended LX200 success reply. |
+| `:SCMM/DD/YYYY#` | `0/1` | Set local date with a four-digit year. The same response option applies. |
 | `:SGsHH#` | `0/1` | Set UTC offset |
 | `:SGsHH:MM#` | `0/1` | Set UTC offset. Comments indicate `MM` should be `00`, `30`, or `45`. |
 | `:Sg(s)DDD*MM#` | `0/1` | Set longitude |
@@ -453,6 +453,7 @@ see [GOTO_NOTES.md](GOTO_NOTES.md#workflow-4-reachability-and-target-unwinding).
 | `:GU#` | status string | Human-readable packed status |
 | `:Gu#` | packed bytes | Bit-packed status |
 | `:GW#` | 4-char status | Mount type, tracking, parked/home, align-done |
+| `:Gw#` | `A` or `P` without `#` | LX200 working mode. `A` for Alt/Az and Alt/Alt, `P` for equatorial mounts. |
 | `:SX97,0#` | `0/1` | Disable buzzer |
 | `:SX97,1#` | `0/1` | Enable buzzer |
 | `:SX97,2#` | `0/1` | Beep |

@@ -33,6 +33,7 @@ void generalWrapper() { mountStatus.general(); }
 // get mount status ready
 void Status::init() {
   #if STATUS_BUZZER_MEMORY == ON
+    settings.soundEnabled = (STATUS_BUZZER_DEFAULT == ON);
     if (!nv().kv().getOrInit("STATUS_SETTINGS", settings)) { DLF("WRN: Nv, init failed for STATUS_SETTINGS"); }
     sound.enabled = settings.soundEnabled;
   #endif
